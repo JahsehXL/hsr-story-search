@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 from backend.version_metadata import apply_versions, load_metadata, normalize_name
-from scripts.sync_versions import build_mappings, fetch_page, main, parse_infobox
+from scripts.sync_versions import build_mappings, fetch_page, is_synthetic_mission_name, main, parse_infobox
 
 
 def mission(identifier="123", **values):
@@ -116,3 +116,20 @@ def test_offline_cache_miss_or_interrupted_cache_is_recoverable(tmp_path):
     cache = tmp_path / (hashlib.sha256("任务标题".encode()).hexdigest() + ".json")
     cache.write_text('{"title":', encoding="utf-8")
     assert fetch_page("任务标题", tmp_path, True, None) is None
+
+
+def test_synthetic_mission_names_are_rejected_by_bwiki_sync():
+    assert is_synthetic_mission_name("匹诺康尼 · 与昔涟的对话")
+    assert is_synthetic_mission_name("匹诺康尼 · 场景探索对话")
+    assert is_synthetic_mission_name("仙舟「罗浮」 · 新来的狱卒、赤衣对话")
+    assert is_synthetic_mission_name("任务 4340180")
+    assert not is_synthetic_mission_name("与昔涟的对话")
+    assert not is_synthetic_mission_name("终将再起的涟漪")
+
+    synthetic = mission("4340180", name="匹诺康尼 · 与昔涟的对话", world="匹诺康尼", type="支线任务", chapter="")
+    records, report = build_mappings(
+        [synthetic],
+        [page(title="匹诺康尼 · 与昔涟的对话", version="3.7", type="支线任务", method="bwiki-series-infobox")],
+    )
+    assert records == []
+    assert report["verified_missions"] == 0

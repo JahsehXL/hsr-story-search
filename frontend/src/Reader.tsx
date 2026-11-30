@@ -41,8 +41,9 @@ function DialogueOrigins({ origin }: { origin: DialogueOrigin }) {
 
 function Dialogue({ line, query, hit, anchorLabel, onShare }: { line: DialogueLine; query: string; hit: boolean; anchorLabel: string;
   onShare: (line: DialogueLine) => void }) {
-  const isNarration = !line.speaker && !line.kind.includes('option');
-  const name = isNarration ? '旁白' : speakerName(line.speaker);
+  const isCaption = line.kind === 'caption';
+  const isNarration = !isCaption && !line.speaker && !line.kind.includes('option');
+  const name = isCaption ? '动画字幕' : isNarration ? '旁白' : speakerName(line.speaker);
   const isPlayer = !isNarration && name === '开拓者';
   return <article id={`line-${line.id}`} className={`dialogue-line ${hit ? 'line-hit' : ''} ${isPlayer ? 'is-player' : ''} ${isNarration ? 'is-narration' : ''}`}>
     <div className="speaker"><span className="speaker-name">{name}</span></div>

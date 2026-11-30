@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from backend.data import VERIFIED_SCENES, _collapse_mirrored_scripts, get_catalog, get_mission, import_data, normalize_text, open_db, search_characters, search_tokens
+from backend.data import VERIFIED_SCENES, _collapse_mirrored_scripts, get_catalog, get_mission, import_data, normalize_text, open_db, search_characters, search_tokens, xxhash64
 from backend.data_maintenance import update_script_order
 from backend.search import _extract_content_terms, _score_fields, get_chunks, lexical_search, matching_missions, semantic_context_bonus
 
@@ -1150,6 +1150,268 @@ class DataTests(unittest.TestCase):
         self.assertEqual(matching_missions(db, "失控", filters={"world": "匹诺康尼"}), [])
         self.assertEqual(matching_missions(db, "失控", filters={"world": "雅利洛-Ⅵ"})[0]["mission_id"], "2011101")
         self.assertEqual(matching_missions(db, "这是一句无关的台词"), [])
+
+    def test_xxhash64_and_timeline_tier1a_recovery(self):
+        self.assertEqual(xxhash64(b""), 0xEF46DB3751D8E999)
+        self.assertEqual(xxhash64(b"a"), 0xD24EC4F1A98C6E5B)
+        actor_a = "TalkSentenceName_SpeakerA"
+        actor_b = "TalkSentenceName_SpeakerB"
+        hash_a = xxhash64(actor_a.encode("utf-8"))
+        hash_b = xxhash64(actor_b.encode("utf-8"))
+
+        texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
+        texts.update({
+            str(hash_a): "角色甲",
+            str(hash_b): "角色乙",
+            "146789801": "锚点前一句",
+            "146789901": "跨百位前一句",
+            "146790001": "跨百位后一句",
+            "146790101": "空白Actor应拒绝",
+            "146790201": "错误Actor应拒绝",
+            "146790301": "右锚点一句",
+        })
+        self.write("TextMap/TextMapCHS.json", texts)
+        self.write("ExcelOutput/MainMission.json", [
+            {"MainMissionID": 1043701, "Name": {"Hash": 1}, "WorldID": 3, "ChapterID": 2, "Type": "Main"},
+        ])
+        self.write("ExcelOutput/TalkSentenceConfig.json", [
+            {"TalkSentenceID": 146789801, "TalkSentenceText": {"Hash": 146789801}, "TextmapTalkSentenceName": {"Hash": hash_a}},
+            {"TalkSentenceID": 146789901, "TalkSentenceText": {"Hash": 146789901}, "TextmapTalkSentenceName": {"Hash": hash_b}},
+            {"TalkSentenceID": 146790001, "TalkSentenceText": {"Hash": 146790001}, "TextmapTalkSentenceName": {"Hash": hash_b}},
+            {"TalkSentenceID": 146790101, "TalkSentenceText": {"Hash": 146790101}, "TextmapTalkSentenceName": {"Hash": hash_b}},
+            {"TalkSentenceID": 146790201, "TalkSentenceText": {"Hash": 146790201}, "TextmapTalkSentenceName": {"Hash": hash_b}},
+            {"TalkSentenceID": 146790301, "TalkSentenceText": {"Hash": 146790301}, "TextmapTalkSentenceName": {"Hash": hash_a}},
+        ])
+        self.write("Config/Level/Mission/1043701/Act/Act104370101.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayAndWaitSimpleTalk", "SimpleTalkList": [{"TalkSentenceID": 146789801}]}]},
+        ]})
+        self.write("Story/Discussion/Mission/1043701/DS104370102.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437010201.playable"}]},
+        ]})
+        self.write("Story/Discussion/Mission/1043701/DS104370103.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437010301.playable"}]},
+        ]})
+        self.write("Story/Discussion/Mission/1043701/DS104370104.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437010401.playable"}]},
+        ]})
+        self.write("Story/Discussion/Mission/1043701/DS104370105.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437010501.playable"}]},
+        ]})
+        self.write("Config/Level/Mission/1043701/Act/Act104370106.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayAndWaitSimpleTalk", "SimpleTalkList": [{"TalkSentenceID": 146790301}]}]},
+        ]})
+        self.write("ExcelOutput/PerformanceSkipFlagD.json", [
+            {"PerformanceID": 104370102, "ActorList": [actor_b]},
+            {"PerformanceID": 104370103, "ActorList": [actor_b]},
+            {"PerformanceID": 104370104, "ActorList": []},
+            {"PerformanceID": 104370105, "ActorList": [actor_a]},
+        ])
+
+        db = Path(self.temp.name) / "tier1a.db"
+        stats = import_data(self.root, db)
+        with open_db(db) as conn:
+            recovered_sids = {r[0] for r in conn.execute("SELECT sentence_id FROM lines WHERE mission_id='1043701'")}
+        self.assertIn("146789901", recovered_sids)
+        self.assertIn("146790001", recovered_sids)
+        self.assertNotIn("146790101", recovered_sids)
+        self.assertNotIn("146790201", recovered_sids)
+        self.assertEqual(stats["source_quality_audit"]["timeline_recovery_tiers"]["1A-sand"], 2)
+
+    def test_timeline_tier1b_recovery_and_ambiguity_rejection(self):
+        a1 = "TalkSentenceName_UniqueOne"
+        a2 = "TalkSentenceName_UniqueTwo"
+        a_amb = "TalkSentenceName_Ambiguous"
+        h1, h2, h_amb = (xxhash64(x.encode("utf-8")) for x in (a1, a2, a_amb))
+
+        texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
+        texts.update({
+            str(h1): "角色一", str(h2): "角色二", str(h_amb): "角色三",
+            "146788001": "锚点基准",
+            "146791001": "纯演出连续一", "146791101": "一如初见",
+            "146792001": "同章唯一精确匹配",
+            "146793001": "歧义甲", "146793101": "歧义乙",
+        })
+        self.write("TextMap/TextMapCHS.json", texts)
+        self.write("ExcelOutput/MainMission.json", [
+            {"MainMissionID": 1043701, "Name": {"Hash": 1}, "WorldID": 3, "ChapterID": 2, "Type": "Main"},
+            {"MainMissionID": 1043714, "Name": {"Hash": 1}, "WorldID": 3, "ChapterID": 2, "Type": "Main"},
+            {"MainMissionID": 1043715, "Name": {"Hash": 1}, "WorldID": 3, "ChapterID": 2, "Type": "Main"},
+        ])
+        self.write("ExcelOutput/TalkSentenceConfig.json", [
+            {"TalkSentenceID": 146788001, "TalkSentenceText": {"Hash": 146788001}, "TextmapTalkSentenceName": {"Hash": h1}},
+            {"TalkSentenceID": 146791001, "TalkSentenceText": {"Hash": 146791001}, "TextmapTalkSentenceName": {"Hash": h1}},
+            {"TalkSentenceID": 146791101, "TalkSentenceText": {"Hash": 146791101}, "TextmapTalkSentenceName": {"Hash": h2}},
+            {"TalkSentenceID": 146792001, "TalkSentenceText": {"Hash": 146792001}, "TextmapTalkSentenceName": {"Hash": h1}},
+            {"TalkSentenceID": 146792002, "TalkSentenceText": {"Hash": 146792001}, "TextmapTalkSentenceName": {"Hash": h2}},
+            {"TalkSentenceID": 146793001, "TalkSentenceText": {"Hash": 146793001}, "TextmapTalkSentenceName": {"Hash": h_amb}},
+            {"TalkSentenceID": 146793101, "TalkSentenceText": {"Hash": 146793101}, "TextmapTalkSentenceName": {"Hash": h_amb}},
+        ])
+        self.simple_perf("Config/Level/Mission/1043701/Act/Act104370101.json", [146788001])
+        self.write("Story/Discussion/Mission/1043714/DS104371401.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437140101.playable"}]},
+        ]})
+        self.write("Story/Discussion/Mission/1043714/DS104371402.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437140201.playable"}]},
+        ]})
+        self.write("Story/Discussion/Mission/1043714/DS104371403.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437140301.playable"}]},
+        ]})
+        self.write("Story/Discussion/Mission/1043715/DS104371501.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10437150101.playable"}]},
+        ]})
+        self.write("ExcelOutput/PerformanceSkipFlagD.json", [
+            {"PerformanceID": 104371401, "ActorList": [a1]},
+            {"PerformanceID": 104371402, "ActorList": [a2]},
+            {"PerformanceID": 104371403, "ActorList": [a1, a2]},
+            {"PerformanceID": 104371501, "ActorList": [a_amb]},
+        ])
+
+        db = Path(self.temp.name) / "tier1b.db"
+        stats = import_data(self.root, db)
+        with open_db(db) as conn:
+            m14 = {r[0] for r in conn.execute("SELECT sentence_id FROM lines WHERE mission_id='1043714'")}
+            m15 = {r[0] for r in conn.execute("SELECT sentence_id FROM lines WHERE mission_id='1043715'")}
+        self.assertEqual(m14, {"146791001", "146791101", "146792001", "146792002"})
+        self.assertEqual(m15, set())
+        self.assertEqual(stats["source_quality_audit"]["timeline_recovery_tiers"], {"1B-run": 2, "1B-uniq": 1})
+
+    def test_play_video_captions_container_dedup_and_order(self):
+        texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
+        texts.update({"201": "动画第一句", "202": "动画第二句"})
+        self.write("TextMap/TextMapCHS.json", texts)
+        self.write("ExcelOutput/VideoConfig.json", [
+            {"VideoID": 500, "CaptionPath": "Config/CutSceneCaption/CS_Test_Caption.json"},
+        ])
+        self.write("Config/CutSceneCaption/CS_Test_Caption.json", {
+            "CaptionList": [
+                {"CaptionTextID": {"Hash": 201}},
+                {"CaptionTextID": {"Hash": 202}},
+            ],
+        })
+        self.write("ExcelOutput/PerformanceVideo.json", [
+            {"PerformanceID": 10000199, "PerformancePath": "Config/Level/Mission/1/Act/Act10000199.json", "PlaneID": 0},
+        ])
+        self.write("Config/Level/Mission/1/MissionInfo_1.json", {
+            "MainMissionID": 1,
+            "StartSubMissionList": [101],
+            "FinishSubMissionList": [102],
+            "SubMissionList": [
+                {"ID": 101, "TakeType": "Auto", "MissionJsonPath": "Config/Level/Mission/1/Mission_101.json"},
+                {"ID": 102, "TakeType": "AnySequence", "TakeParamIntList": [101], "MissionJsonPath": "Config/Level/Mission/1/Mission_102.json"},
+            ],
+        })
+        self.write("Config/Level/Mission/1/Mission_101.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.TriggerPerformance", "PerformanceType": "E", "PerformanceID": 10000101}]},
+        ]})
+        self.write("Config/Level/Mission/1/Mission_102.json", {"OnStartSequece": [
+            {"TaskList": [{"$type": "RPG.GameCore.TriggerPerformance", "PerformanceType": "PlayVideo", "PerformanceID": 10000199}]},
+        ]})
+        self.write("ExcelOutput/PerformanceE.json", [
+            {"PerformanceID": 10000101, "PerformancePath": "Config/Level/Mission/1/Act/Act1.json"},
+        ])
+        self.write("Config/Level/Mission/1/Act/Act10000199.json", {"OnStartSequece": [
+            {"TaskList": [
+                {"$type": "RPG.GameCore.RandomConfig", "TaskList": [
+                    {"$type": "RPG.GameCore.PlayVideo", "VideoID": 500},
+                ]},
+                {"$type": "RPG.GameCore.PlayVideo", "VideoID": 500},
+                {"$type": "RPG.GameCore.PlaySimpleTalk", "SimpleTalkList": [{"TalkSentenceID": 10}]},
+            ]},
+        ]})
+
+        db = Path(self.temp.name) / "captions.db"
+        stats = import_data(self.root, db)
+        update_script_order(db, self.root)
+        with open_db(db) as conn:
+            caps = [dict(r) for r in conn.execute(
+                "SELECT sentence_id, kind, speaker, text, chunk_id FROM lines WHERE script LIKE '%Act10000199%' ORDER BY position"
+            )]
+            ranks = dict(conn.execute("SELECT script, rank FROM script_order WHERE mission_id='1'"))
+        self.assertEqual([(c["sentence_id"], c["kind"], c["speaker"], c["text"]) for c in caps], [
+            ("caption:500:0", "caption", "", "动画第一句"),
+            ("caption:500:1", "caption", "", "动画第二句"),
+            ("10", "dialogue", "三月七", "欢迎来到星穹列车。"),
+        ])
+        self.assertEqual(caps[0]["chunk_id"], caps[1]["chunk_id"])
+        self.assertNotEqual(caps[0]["chunk_id"], caps[2]["chunk_id"])
+        self.assertEqual(stats["source_quality_audit"]["caption_stats"]["imported_caption_lines"], 2)
+        self.assertLess(ranks["Config/Level/Mission/1/Act/Act1.json"], ranks["Config/Level/Mission/1/Act/Act10000199.json"])
+
+    def test_unnamed_mission_plane_world_override_and_conflict_audit(self):
+        texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
+        texts.update({"301": "翁法罗斯", "302": "哀丽秘榭", "303": "有名冲突任务"})
+        self.write("TextMap/TextMapCHS.json", texts)
+        self.write("ExcelOutput/WorldDataConfig.json", [
+            {"ID": 401, "WorldName": {"Hash": 3}},
+            {"ID": 404, "WorldName": {"Hash": 301}},
+        ])
+        self.write("ExcelOutput/MazePlane.json", [
+            {"PlaneID": 10441, "WorldID": 404, "PlaneName": {"Hash": 302}},
+        ])
+        self.write("ExcelOutput/MainMission.json", [
+            {"MainMissionID": 1, "Name": {"Hash": 1}, "WorldID": 401, "ChapterID": 2, "Type": "Main"},
+            {"MainMissionID": 4340180, "WorldID": 401, "Type": "Branch"},
+            {"MainMissionID": 2031001, "Name": {"Hash": 303}, "WorldID": 401, "Type": "Branch"},
+        ])
+        self.write("ExcelOutput/PerformanceDS.json", [
+            {"PerformanceID": 434018001, "PerformancePath": "Story/Discussion/Mission/4340180/DS434018001.json", "PlaneID": 10441},
+            {"PerformanceID": 203100101, "PerformancePath": "Story/Discussion/Mission/2031001/DS203100101.json", "PlaneID": 10441},
+        ])
+        self.simple_perf("Story/Discussion/Mission/4340180/DS434018001.json", [10])
+        self.simple_perf("Story/Discussion/Mission/2031001/DS203100101.json", [16])
+
+        db = Path(self.temp.name) / "world_override.db"
+        stats = import_data(self.root, db)
+        with open_db(db) as conn:
+            m_unnamed = dict(conn.execute("SELECT name, world FROM missions WHERE id='4340180'").fetchone())
+            m_named = dict(conn.execute("SELECT name, world FROM missions WHERE id='2031001'").fetchone())
+        self.assertEqual(m_unnamed["world"], "翁法罗斯")
+        self.assertTrue(m_unnamed["name"].startswith("翁法罗斯 · "))
+        self.assertEqual(m_named, {"name": "有名冲突任务", "world": "匹诺康尼"})
+        conflicts = stats["source_quality_audit"]["world_conflict_samples"]
+        self.assertEqual([(c["mission_id"], c["mission_world"], c["map_world"]) for c in conflicts], [
+            ("2031001", "匹诺康尼", "翁法罗斯"),
+        ])
+
+    def test_timeline_fingerprints_skip_claimed_and_packed_namespaces(self):
+        actor_a = "TalkSentenceName_PackedActor"
+        hash_a = xxhash64(actor_a.encode("utf-8"))
+        texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
+        texts.update({
+            str(hash_a): "角色丙",
+            "156000101": "已匹配的一句",
+            "156020601": "属于另一个打包任务的台词",
+        })
+        self.write("TextMap/TextMapCHS.json", texts)
+        self.write("ExcelOutput/MainMission.json", [
+            {"MainMissionID": 1054600, "Name": {"Hash": 1}, "WorldID": 3, "ChapterID": 2, "Type": "Main"},
+            {"MainMissionID": 1054602, "Name": {"Hash": 1}, "WorldID": 3, "ChapterID": 2, "Type": "Main"},
+        ])
+        self.write("ExcelOutput/TalkSentenceConfig.json", [
+            {"TalkSentenceID": 156000101, "TalkSentenceText": {"Hash": 156000101}, "TextmapTalkSentenceName": {"Hash": hash_a}},
+            {"TalkSentenceID": 156020601, "TalkSentenceText": {"Hash": 156020601}, "TextmapTalkSentenceName": {"Hash": hash_a}},
+        ])
+        self.write("ExcelOutput/PerformanceDS.json", [
+            {"PerformanceID": 105460001, "PerformancePath": "Story/Discussion/Mission/1054600/DS105460001.json"},
+            {"PerformanceID": 105460002, "PerformancePath": "Story/Discussion/Mission/1054600/DS105460002.json"},
+        ])
+        self.write("ExcelOutput/PerformanceSkipFlagD.json", [
+            {"PerformanceID": 105460001, "ActorList": [actor_a]},
+            {"PerformanceID": 105460002, "ActorList": [actor_a]},
+        ])
+        for i in (1, 2):
+            self.write(f"Story/Discussion/Mission/1054600/DS10546000{i}.json", {"OnStartSequece": [
+                {"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": f"DS10546000{i}01.playable"}]},
+            ]})
+
+        db = Path(self.temp.name) / "packed_ns.db"
+        stats = import_data(self.root, db)
+        with open_db(db) as conn:
+            m0 = [dict(r) for r in conn.execute("SELECT script, sentence_id FROM lines WHERE mission_id='1054600'")]
+            m2 = [dict(r) for r in conn.execute("SELECT script, sentence_id FROM lines WHERE mission_id='1054602'")]
+        self.assertEqual(m0, [{"script": "Story/Discussion/Mission/1054600/DS105460001.json::timeline-1560001", "sentence_id": "156000101"}])
+        self.assertEqual(m2, [{"script": "Recovered/Mission/1054602/1560206.json", "sentence_id": "156020601"}])
+        self.assertEqual(stats["source_quality_audit"]["timeline_recovery_tiers"], {})
 
 
 if __name__ == "__main__":

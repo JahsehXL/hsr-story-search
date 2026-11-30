@@ -99,8 +99,12 @@ def inspect_source(source: Path | str) -> dict:
             task_types[task_type] = task_types.get(task_type, 0) + 1
     inputs = set(textmaps + list((root / "ExcelOutput").glob("*.json")) + scripts)
     inputs.update((root / "Config").glob("SpecialMissionIDPair.json"))
-    for tree in ("Config/Level", "Config/LevelOutput", "Story/BattlePerformance"):
+    for tree in ("Config/Level", "Config/LevelOutput", "Config/CutSceneCaption", "Story/BattlePerformance"):
         inputs.update((root / tree).rglob("*.json"))
+    caption_files = (
+        sum(1 for p in (root / "Config/CutSceneCaption").rglob("*.json") if p.is_file())
+        if (root / "Config/CutSceneCaption").is_dir() else 0
+    )
     digest = hashlib.sha256()
     for path in sorted(inputs):
         digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
@@ -113,9 +117,9 @@ def inspect_source(source: Path | str) -> dict:
         raise ValueError("剧情脚本全部为空")
     return {"source": str(root), "textmap_entries": len(texts), "missions": len(missions),
             "sentence_records": len(sentences), "scripts": len(scripts),
-            "empty_scripts": empty_scripts,
+            "empty_scripts": empty_scripts, "caption_files": caption_files,
             "timeline_scripts": timeline_scripts, "task_types": dict(sorted(task_types.items())),
-            "input_files": len(inputs), "input_sha256": digest.hexdigest(), "input_fingerprint_version": 3,
+            "input_files": len(inputs), "input_sha256": digest.hexdigest(), "input_fingerprint_version": 4,
             "importer_version": IMPORTER_VERSION}
 
 
@@ -205,6 +209,13 @@ def audit_database(database: Path | str) -> dict:
                 result["warnings"].append("legacy_source_provenance_missing")
             if result["info"].get("importer_version", 0) < IMPORTER_VERSION:
                 result["warnings"].append("legacy_importer_version_missing_or_old")
+            source_quality_audit = result["info"].get("source_quality_audit")
+            if isinstance(source_quality_audit, dict):
+                result["source_quality_audit"] = source_quality_audit
+                if source_quality_audit.get("zero_line_timeline_missions"):
+                    result["warnings"].append("zero_line_timeline_missions")
+            else:
+                result["source_quality_audit"] = {"status": "not_checked"}
             result["summary"] = {**result["counts"], "game_version": result["info"].get("game_version", ""),
                                  "vector_index_complete": result["embedding"]["complete"],
                                  "unknown_missions": result["unknown_missions"]}
@@ -232,8 +243,43 @@ def compare_databases(baseline: Path | str, candidate: Path | str) -> dict:
                 WHERE b.sentence_id<>'' AND b.mission_id<>'unlinked'
                 AND NOT EXISTS(SELECT 1 FROM lines l WHERE l.sentence_id=b.sentence_id)""",
             "reusable_chunks": "SELECT count(*) FROM chunks c WHERE EXISTS(SELECT 1 FROM baseline.chunks b WHERE b.content_hash=c.content_hash)",
+            "added_mission_sentence_pairs": """SELECT count(*) FROM (
+                SELECT DISTINCT l.mission_id, l.sentence_id FROM lines l
+                WHERE l.sentence_id<>'' AND l.mission_id<>'unlinked'
+                EXCEPT SELECT DISTINCT b.mission_id, b.sentence_id FROM baseline.lines b
+                WHERE b.sentence_id<>'' AND b.mission_id<>'unlinked'
+            )""",
+            "removed_mission_sentence_pairs": """SELECT count(*) FROM (
+                SELECT DISTINCT b.mission_id, b.sentence_id FROM baseline.lines b
+                WHERE b.sentence_id<>'' AND b.mission_id<>'unlinked'
+                EXCEPT SELECT DISTINCT l.mission_id, l.sentence_id FROM lines l
+                WHERE l.sentence_id<>'' AND l.mission_id<>'unlinked'
+            )""",
+            "caption_lines_delta": "SELECT (SELECT count(*) FROM lines WHERE kind='caption') - (SELECT count(*) FROM baseline.lines WHERE kind='caption')",
+            "world_changed_reused_chunks": """SELECT count(*) FROM chunks c
+                JOIN missions m ON m.id=c.mission_id
+                JOIN baseline.missions b ON b.id=m.id
+                WHERE (m.world<>b.world OR m.name<>b.name)
+                AND EXISTS(
+                    SELECT 1 FROM baseline.chunks bc
+                    WHERE bc.mission_id=m.id AND bc.content_hash=c.content_hash
+                      AND (
+                          (b.world<>'' AND m.world<>b.world AND instr(c.input_text, b.world) > 0)
+                          OR (b.name<>'' AND m.name<>b.name AND instr(c.input_text, b.name) > 0)
+                      )
+                )""",
         }.items():
             result[name] = connection.execute(sql).fetchone()[0]
+        result["mission_world_changes"] = [dict(row) for row in connection.execute("""
+            SELECT m.id, m.name, b.world AS old_world, m.world AS new_world
+            FROM missions m JOIN baseline.missions b ON b.id=m.id
+            WHERE m.world<>b.world ORDER BY m.id
+        """)]
+        result["mission_version_changes"] = [dict(row) for row in connection.execute("""
+            SELECT m.id, m.name, b.version AS old_version, m.version AS new_version
+            FROM missions m JOIN baseline.missions b ON b.id=m.id
+            WHERE m.version<>b.version ORDER BY m.id
+        """)]
         result["missing_sentences_by_mission"] = [dict(row) for row in connection.execute("""
             SELECT b.mission_id, m.name, m.version, count(DISTINCT b.sentence_id) AS sentences
             FROM baseline.lines b JOIN baseline.missions m ON m.id=b.mission_id

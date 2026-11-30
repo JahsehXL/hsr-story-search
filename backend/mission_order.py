@@ -296,10 +296,18 @@ class _MissionOrderBuilder:
                 if not isinstance(row, dict):
                     continue
                 pid = str(row.get("PerformanceID", ""))
-                pp = str(row.get("PerformancePath", ""))
+                pp = str(row.get("PerformancePath", "")).replace("\\", "/")
                 if pid and pp:
                     self.perf_map[(ptype, pid)] = pp
                     self.pid_to_paths[pid].add(pp)
+
+        for row in _read_records(self.reader.read_json("ExcelOutput/PerformanceVideo.json")):
+            if not isinstance(row, dict):
+                continue
+            pid = str(row.get("PerformanceID", ""))
+            pp = str(row.get("PerformancePath", "")).replace("\\", "/")
+            if pid and pp:
+                self.perf_map[("PlayVideo", pid)] = pp
 
         for row in _read_records(self.reader.read_json("ExcelOutput/RaidConfig.json")):
             if not isinstance(row, dict):
@@ -591,8 +599,12 @@ class _MissionOrderBuilder:
             if node_type == "TriggerPerformance":
                 pid_int = _extract_int(node.get("PerformanceID"))
                 ptype = str(node.get("PerformanceType", ""))
-                # Ignore PlayVideo or other non-dialogue performance types so video IDs never collide with Act IDs.
-                if pid_int is not None and (not ptype or ptype in VALID_PERF_TYPES):
+                if pid_int is not None and ptype == "PlayVideo":
+                    pp = self.perf_map.get(("PlayVideo", str(pid_int)))
+                    if pp:
+                        events.append(("perf_path", pp))
+                # Ignore other non-dialogue performance types so video IDs never collide with Act IDs.
+                elif pid_int is not None and (not ptype or ptype in VALID_PERF_TYPES):
                     pid = str(pid_int)
                     pp = self.perf_map.get((ptype, pid))
                     if pp:

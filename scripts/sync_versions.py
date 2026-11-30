@@ -29,6 +29,15 @@ CACHE = ROOT / "data" / "version-research"
 TYPE_ALIASES = {"Gap": "开拓续闻", "支线任务": "冒险任务"}
 
 
+SYNTHETIC_MISSION_NAME = re.compile(r"^.+ · (?:场景探索对话|.+对话)$")
+
+
+def is_synthetic_mission_name(name: str) -> bool:
+    """Reject generated '<world> · ...对话' titles from BWIKI name-based propagation."""
+    cleaned = str(name or "").strip()
+    return bool(cleaned.startswith("任务 ") or SYNTHETIC_MISSION_NAME.fullmatch(cleaned))
+
+
 def compatible_type(game_type: str, wiki_type: str) -> bool:
     # The game's Branch enum includes adventure and event quest lines.
     if game_type == "支线任务":
@@ -114,7 +123,7 @@ def fetch_page(title: str, cache: Path, offline: bool, proxy: str | None) -> dic
 def build_mappings(missions: list[dict], pages: list[dict]) -> tuple[list[dict], dict]:
     groups = defaultdict(list)
     for mission in missions:
-        if mission["name"] and not mission["name"].startswith("任务 "):
+        if mission["name"] and not is_synthetic_mission_name(mission["name"]):
             groups[normalize_name(mission["name"])].append(mission)
     entries = []
     rejected = []
@@ -151,7 +160,7 @@ def main():
     with sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True) as connection:
         connection.row_factory = sqlite3.Row
         missions = [dict(row) for row in connection.execute("SELECT id,name,chapter,world,type FROM missions")]
-    titles = sorted({m["name"] for m in missions if m["name"] and not m["name"].startswith("任务 ")})
+    titles = sorted({m["name"] for m in missions if m["name"] and not is_synthetic_mission_name(m["name"])})
     if args.limit is not None:
         titles = titles[:args.limit]
     pages = []

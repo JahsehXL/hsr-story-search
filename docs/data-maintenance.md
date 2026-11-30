@@ -173,3 +173,12 @@ AI 交付应包含来源仓库、固定 SHA、完整提交标题、数据覆盖�
 - 线上已激活快照 `a5a4b8674e5f43548ab126b7`，含 `2,879` 个档案、`210,901` 行对白与选项、`111,743` 个检索片段与完整 1024 维向量（相比基线复用 `101,805` 个既有片段向量，移除旁白前导 `"开拓者："` 后合并 14 处边界片段，`missing_sentence_ids = 0`）。标准数据包 SHA-256 为 `c11658546943ba9d37f8e1522ee7d6167c5477b4cb950e20f4317208bc6bb8e7`。
 - 后端 `66` 项 pytest、前端 `14` 项测试与构建、小红书小工具构建与 `--previous 505ddbc5151e4fdb8a634822` 校验（42 次搜索 / 50 个上下文 / 62 条收藏 0 失败）以及线上 10 项接口验收全部通过。
 - 上一线上快照 `c5b44239eced4c13a3be7a43` 与应用回滚镜像 `hsr-story-search:rollback-20261121` 已保留，旧快照阅读器接口仍可访问。
+
+### 2026-11-30 过场演出补录、动画字幕与世界版本修正
+
+- 候选覆盖游戏 4.7，解析器修订为 15（`input_fingerprint_version = 4`），上游构建为 `OSPRODWin4.7.0_D17216325_A17211182_L17175930`。[固定上游提交](https://github.com/DimbreathBot/TurnBasedGameData/commit/2c8a218502ebfccaf6e01675b0bdf6948d723bbb)
+- 新增纯 `PlayTimeline` 三层指纹匹配恢复（`1A-sand: 213`、`1A-ext: 131`、`1B-run: 55`、`1B-uniq: 14`，合计 413 段 `::timeline-` 演出，0 双重分配、0 跨命名空间误抢），补全 2.3～3.7 缺失台词，包括 3.7 主线任务 `1043714`（19 行，含「无数次与你重逢，每一次都一如初见。」）。
+- 新增 `PlayVideo -> VideoConfig.json -> Config/CutSceneCaption/*.json` 动画字幕通用导入与 `PerformanceVideo.json` 演出排序支持，共收录 150 段视频的 779 条字幕（`kind='caption'`），前端阅读器统一标注为「动画字幕」。
+- 延迟 `MainMission` 物化并结合 `Performance*.json` / `PerformanceVideo.json` 地图与按版本升序的场景触发链解析世界归属，禁止合成任务名参与 `sync_versions.py` 外部映射并校订 `backend/resources/mission_versions.json`（修正 `4340180` 等场景对话为「翁法罗斯 · 3.4」，未知版本任务由 23 降至 12）。
+- 全库共 2,879 个档案、217,652 条对白/选项/字幕（新增 6,751 条，丢失句子数为 0，世界变更导致的旧缓存串扰为 0）、112,399 个片段及完整 1024 维 `BAAI/bge-m3` 向量（增量复用 111,862 条缓存向量）。标准数据包 `hsr-data-candidate.zip`（423,300,383 字节）SHA-256 为 `af90b62963b656a82ee8b832d853cd4cc48fee5dcb388d3c1452ec1ca09ff9dd`。
+- 后端 77 项 pytest、前端 22 项测试/类型检查/生产构建、本地 `TestClient` 抽查（含关键词、错字容错及真实查询向量的 `hybrid` 语义检索）以及线上接口验收全部通过；线上已激活快照 `84cd8e0fd0504876adc75cf2`（本地快照 `75fb68642f9344559e7aa35d`），保留上一线上快照 `a5a4b8674e5f43548ab126b7` 与回滚镜像 `hsr-story-search:rollback-20261130`，已将反馈 `20261127135228_c25c0108736c34b4` 标为 `resolved` 并更新站点公告（`20261130161816-565ab1`）。

@@ -79,7 +79,12 @@ def test_main_textmap_and_wrapper_build_preserve_source_and_old_database(source,
     graph = "Config/Level/Mission/1/MissionInfo_1.json"
     write_json(source, graph, {"StartSubMissionList": [101]})
     graph_report = inspect_source(source)
-    assert graph_report["input_fingerprint_version"] == 3
+    assert graph_report["input_fingerprint_version"] == 4
+    assert graph_report["caption_files"] == 0
+    write_json(source, "Config/CutSceneCaption/CS_Test_Caption.json", {"CaptionList": []})
+    cap_report = inspect_source(source)
+    assert cap_report["caption_files"] == 1
+    assert cap_report["input_sha256"] != graph_report["input_sha256"]
     write_json(source, "Config/SpecialMissionIDPair.json", {"PairList": [
         {"MainMissionID": 1, "SubMissionIDList": [101]},
     ]})
@@ -158,6 +163,43 @@ def test_metadata_repair_uses_new_copy_and_preserves_original(source, tmp_path):
         assert database.execute("SELECT version FROM missions").fetchone()[0] == "4.7"
     with pytest.raises(ValueError, match="已存在"):
         repair_metadata(original, candidate, metadata)
+
+
+def test_audit_and_compare_report_quality_and_occurrence_deltas(source, tmp_path):
+    baseline = tmp_path / "baseline.db"
+    import_data(source, baseline)
+
+    write_json(source, "ExcelOutput/MainMission.json", [
+        {"MainMissionID": 1, "Name": {"Hash": 1}, "WorldID": 3, "Type": "Main"},
+        {"MainMissionID": 1049901, "Name": {"Hash": 1}, "WorldID": 3, "Type": "Main"},
+    ])
+    write_json(source, "Story/Discussion/Mission/1049901/DS104990101.json", {
+        "OnStartSequece": [{"TaskList": [{"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "DS10499010101.playable"}]}],
+    })
+    write_json(source, "ExcelOutput/VideoConfig.json", [
+        {"VideoID": 99, "CaptionPath": "Config/CutSceneCaption/CS_Test_Caption.json"},
+    ])
+    write_json(source, "Config/CutSceneCaption/CS_Test_Caption.json", {
+        "CaptionList": [{"CaptionTextID": {"Hash": 2}}],
+    })
+    write_json(source, "Config/Level/Mission/1/Act/Act2.json", {"OnStartSequece": [{"TaskList": [
+        {"$type": "RPG.GameCore.PlayVideo", "VideoID": 99},
+    ]}]})
+    candidate = tmp_path / "candidate.db"
+    import_data(source, candidate)
+
+    audit = audit_database(candidate)
+    assert audit["ok"]
+    assert "zero_line_timeline_missions" in audit["warnings"]
+    assert [m["id"] for m in audit["source_quality_audit"]["zero_line_timeline_missions"]] == ["1049901"]
+
+    diff = compare_databases(baseline, candidate)
+    assert diff["caption_lines_delta"] == 1
+    assert diff["added_mission_sentence_pairs"] == 1
+    assert diff["removed_mission_sentence_pairs"] == 0
+    assert diff["world_changed_reused_chunks"] == 0
+    assert diff["mission_world_changes"] == []
+    assert diff["mission_version_changes"] == []
 
 
 def test_empty_or_missing_mission_inputs_fail_explicitly(source, tmp_path):

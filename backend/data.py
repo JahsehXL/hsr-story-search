@@ -16,15 +16,15 @@ from pathlib import Path
 from typing import Callable
 
 from .mission_order import (
-    LEVEL_GROUP_PATTERN, MISSION_INFO_PATTERN, OPTIONAL_SUB_MISSION, VALID_PERF_TYPES, VOICE_TASKS, apply_mission_script_orders,
-    ensure_script_order_schema, mission_talk_range, municipal_chat_sentence_ids,
-    voice_sentence_ids, voice_sentence_map,
+    LEVEL_GROUP_PATTERN, MISSION_INFO_PATTERN, OPTIONAL_SUB_MISSION, VALID_PERF_TYPES, VOICE_TASKS,
+    _extract_int, apply_mission_script_orders, ensure_script_order_schema, mission_talk_range,
+    municipal_chat_sentence_ids, voice_sentence_ids, voice_sentence_map,
 )
 from .version_metadata import load_metadata, normalize_name
 
 
 SCHEMA_VERSION = 1
-IMPORTER_VERSION = 14
+IMPORTER_VERSION = 15
 SCENE_CONTEXTS = Path(__file__).parent / "resources" / "scene_contexts.json"
 DIALOGUE_ORIGINS = Path(__file__).parent / "resources" / "dialogue_origins.json"
 MISSION_TRIGGER_PATTERN = "Config/Level/Mission/*/Mission_*.json"
@@ -147,6 +147,56 @@ def search_tokens(text: str) -> str:
     return " ".join(sorted(tokens))
 
 
+def xxhash64(data: bytes, seed: int = 0) -> int:
+    """Standard unsigned 64-bit xxHash64 matching TextMap speaker hashes."""
+    p1 = 11400714785074694791
+    p2 = 14029467366897019727
+    p3 = 1609587929392839161
+    p4 = 9650029242287828579
+    p5 = 2870177450012600261
+    mask = 0xFFFFFFFFFFFFFFFF
+
+    def rotl(x: int, r: int) -> int:
+        return ((x << r) | (x >> (64 - r))) & mask
+
+    def rd(acc: int, lane: int) -> int:
+        return (rotl((acc + lane * p2) & mask, 31) * p1) & mask
+
+    def merge(acc: int, val: int) -> int:
+        return (((acc ^ rd(0, val)) * p1) + p4) & mask
+
+    length = len(data)
+    pos = 0
+    if length >= 32:
+        v1 = (seed + p1 + p2) & mask
+        v2 = (seed + p2) & mask
+        v3 = seed & mask
+        v4 = (seed - p1) & mask
+        while pos <= length - 32:
+            v1 = rd(v1, int.from_bytes(data[pos:pos + 8], "little"))
+            v2 = rd(v2, int.from_bytes(data[pos + 8:pos + 16], "little"))
+            v3 = rd(v3, int.from_bytes(data[pos + 16:pos + 24], "little"))
+            v4 = rd(v4, int.from_bytes(data[pos + 24:pos + 32], "little"))
+            pos += 32
+        h = (rotl(v1, 1) + rotl(v2, 7) + rotl(v3, 12) + rotl(v4, 18)) & mask
+        h = merge(merge(merge(merge(h, v1), v2), v3), v4)
+    else:
+        h = (seed + p5) & mask
+    h = (h + length) & mask
+    while pos <= length - 8:
+        h = (rotl(h ^ rd(0, int.from_bytes(data[pos:pos + 8], "little")), 27) * p1 + p4) & mask
+        pos += 8
+    if pos <= length - 4:
+        h = (rotl(h ^ ((int.from_bytes(data[pos:pos + 4], "little") * p1) & mask), 23) * p2 + p3) & mask
+        pos += 4
+    while pos < length:
+        h = (rotl(h ^ ((data[pos] * p5) & mask), 11) * p1) & mask
+        pos += 1
+    h = ((h ^ (h >> 33)) * p2) & mask
+    h = ((h ^ (h >> 29)) * p3) & mask
+    return h ^ (h >> 32)
+
+
 class DatasetConnection(sqlite3.Connection):
     def __exit__(self, exc_type, exc_value, traceback):
         try:
@@ -213,15 +263,22 @@ class DatasetBuilder:
             if path.exists():
                 self.texts.update(json.loads(path.read_text(encoding="utf-8-sig")))
         self.sentences: dict[str, dict] = {}
+        self.sentence_speaker_hashes: dict[str, str] = {}
         self.text_joins: dict[str, str] = {}
         self.voice_sentences: dict[str, str | None] = {}
         self.voice_lines: set[tuple[str, str]] = set()
         self.used_sentences: set[str] = set()
         self.missions: dict[str, dict] = {}
+        self.raw_main_missions: dict[str, dict] = {}
+        self.unnamed_main_missions: set[str] = set()
+        self.mission_chapters: dict[str, str] = {}
         self.main_mission_ids: set[str] = set()
         self.worlds_by_id: dict[str, str] = {}
         self.script_map_worlds: dict[str, set[str]] = defaultdict(set)
         self.mission_map_worlds: dict[str, set[str]] = defaultdict(set)
+        self.perf_plane_ids: dict[str, set[str]] = defaultdict(set)
+        self.perf_actor_hashes: dict[str, set[str]] = {}
+        self.video_captions: dict[str, str] = {}
         self.verified_missions: dict[str, dict] = {}
         self.unresolved_sentences = 0
         self.chunk_count = 0
@@ -236,6 +293,17 @@ class DatasetBuilder:
         self.timeline_conflicts: dict[str, list[str]] = {}
         self.unverified_timeline_groups: dict[str, dict] = {}
         self.timeline_scripts: dict[str, str] = {}
+        self.play_timeline_scripts: dict[str, str] = {}
+        self.timeline_recovery_tiers: dict[str, int] = defaultdict(int)
+        self.world_audit_conflicts: list[dict] = []
+        self.caption_stats: dict[str, int] = {
+            "videos": 0,
+            "lines": 0,
+            "missing_caption_path": 0,
+            "missing_caption_file": 0,
+            "missing_caption_text": 0,
+        }
+        self._seen_video_cues: set[tuple[str, int, str]] = set()
         self.mission_perf_sentences: dict[str, set[str]] = defaultdict(set)
         self.baseline_inputs: dict[tuple[str, str], str | None] = {}
         self.preserved_embedding_inputs = 0
@@ -276,6 +344,10 @@ class DatasetBuilder:
         for row in read_records(self.root / "ExcelOutput/MainMission.json"):
             mission_id = str(row["MainMissionID"])
             self.main_mission_ids.add(mission_id)
+            if row.get("ChapterID") is not None:
+                self.mission_chapters[mission_id] = str(row["ChapterID"])
+            if not row.get("Name"):
+                self.unnamed_main_missions.add(mission_id)
             chapter = chapters.get(str(row.get("ChapterID")), {})
             details = {
                 "name": self.resolve(row.get("Name")),
@@ -287,7 +359,22 @@ class DatasetBuilder:
                 details[key] = TAG_PATTERN.sub("", details[key])
             if mission_id in {"2021801", "2021802", "2021803"}:  # 《假面双人舞》
                 details["world"] = "匹诺康尼"
-            self.add_mission(mission_id, details)
+            elif mission_id == "4340193":  # 《终将再起的涟漪》实为翁法罗斯哀丽秘榭支线
+                details["world"] = "翁法罗斯"
+            self.raw_main_missions[mission_id] = details
+        for row in read_records(self.root / "ExcelOutput/VideoConfig.json"):
+            vid = _extract_int(row.get("VideoID"))
+            cap = str(row.get("CaptionPath") or "").strip().replace("\\", "/")
+            if vid is not None and cap:
+                self.video_captions[str(vid)] = cap
+        for flag_name in ("PerformanceSkipFlagC.json", "PerformanceSkipFlagD.json", "PerformanceSkipFlagE.json"):
+            for row in read_records(self.root / "ExcelOutput" / flag_name):
+                pid = str(row.get("PerformanceID", ""))
+                actors = row.get("ActorList") or []
+                if pid and actors:
+                    hashes = {str(xxhash64(str(actor).encode("utf-8"))) for actor in actors if actor}
+                    if hashes:
+                        self.perf_actor_hashes[pid] = hashes
         sentence_records = read_records(self.root / "ExcelOutput/TalkSentenceConfig.json")
         self.voice_sentences = voice_sentence_map(sentence_records)
         for row in sentence_records:
@@ -296,12 +383,18 @@ class DatasetBuilder:
             if sentence_id is None or not raw_text:
                 self.unresolved_sentences += 1
                 continue
-            speaker_raw = self._resolve_text_joins(self.resolve(row.get("TextmapTalkSentenceName")))
+            speaker_val = row.get("TextmapTalkSentenceName")
+            speaker_hash = str(speaker_val.get("Hash", "")) if isinstance(speaker_val, dict) else str(speaker_val or "")
+            speaker_raw = self._resolve_text_joins(self.resolve(speaker_val))
+            speaker_clean = normalize_text(speaker_raw)
+            if speaker_hash and speaker_clean:
+                self.sentence_speaker_hashes[str(sentence_id)] = speaker_hash
             self.sentences[str(sentence_id)] = {
-                "speaker": normalize_text(speaker_raw),
+                "speaker": speaker_clean,
                 "text": self._resolve_text_joins(raw_text),
             }
         self.load_script_owners()
+        self.materialize_main_missions()
 
     def load_script_owners(self) -> None:
         special_owners: dict[str, set[str]] = defaultdict(set)
@@ -346,13 +439,17 @@ class DatasetBuilder:
 
         direct_owners: dict[str, set[str]] = defaultdict(set)
         paths_by_performance: dict[tuple[str, str], set[str]] = defaultdict(set)
-        for performance_type in sorted(VALID_PERF_TYPES):
-            name = f"Performance{performance_type}.json"
+        for performance_type in (*sorted(VALID_PERF_TYPES), "PlayVideo"):
+            name = "PerformanceVideo.json" if performance_type == "PlayVideo" else f"Performance{performance_type}.json"
             for row in read_records(self.root / "ExcelOutput" / name):
                 pid = str(row.get("PerformanceID", ""))
-                path = str(row.get("PerformancePath", ""))
+                path = str(row.get("PerformancePath", "")).replace("\\", "/")
+                plane_id = str(row.get("PlaneID", ""))
+                if path and plane_id and plane_id != "0":
+                    self.perf_plane_ids[path].add(plane_id)
                 if len(pid) == 9 and pid.isdigit() and "/Mission/" in path:
-                    self.performance_paths[path].add(pid)
+                    if performance_type != "PlayVideo":
+                        self.performance_paths[path].add(pid)
                     paths_by_performance[performance_type, pid].add(path)
                     direct_owners[path].update(trigger_owners.get((performance_type, pid), ()))
         for script, owners in self.level_group_script_owners(paths_by_performance).items():
@@ -381,7 +478,7 @@ class DatasetBuilder:
         for path, owners in direct_owners.items():
             if len(owners) > 1 and path.split("/Mission/", 1)[1].split("/", 1)[0] not in owners:
                 entries = [self.verified_missions.get(mid) for mid in sorted(owners)]
-                if all(entry and entry["name"] and entry["id"] in self.missions for entry in entries):
+                if all(entry and entry["name"] and entry["id"] in self.raw_main_missions for entry in entries):
                     identity = {tuple(normalize_name(entry[field]) for field in ("name", "chapter", "world", "type", "version"))
                                 for entry in entries}
                     if len(identity) == 1:
@@ -390,50 +487,61 @@ class DatasetBuilder:
         self.load_script_map_worlds(paths_by_performance)
 
     def load_script_map_worlds(self, paths_by_performance: dict[tuple[str, str], set[str]]) -> None:
-        """Map performance scripts to world names via MazePlane and level dialogue/group triggers."""
+        """Map performance scripts to world names via MazePlane, Performance PlaneIDs and level triggers."""
         planes = {
             str(row["PlaneID"]): self.worlds_by_id.get(str(row.get("WorldID", "")), "")
             for row in read_records(self.root / "ExcelOutput/MazePlane.json")
             if row.get("PlaneID") is not None
         }
-        if not planes or not paths_by_performance:
+        if not planes:
             return
+        for script, plane_ids in self.perf_plane_ids.items():
+            for plane_id in plane_ids:
+                if world := planes.get(plane_id, ""):
+                    self.script_map_worlds[script].add(world)
         root = self.root.resolve()
-        for sub in ("NPCDialogue", "PropDialogue", "GroupGraph"):
-            base = root / "Config/Level" / sub
-            if not base.is_dir():
-                continue
-            for path in sorted(base.rglob("*.json")):
-                if path.name.endswith((".layout.json", ".partial.json")):
+        if paths_by_performance:
+            for sub in ("NPCDialogue", "PropDialogue", "GroupGraph"):
+                base = root / "Config/Level" / sub
+                if not base.is_dir():
                     continue
-                raw = path.read_text(encoding="utf-8-sig")
-                if "TriggerPerformance" not in raw:
-                    continue
-                rel = path.relative_to(root).as_posix()
-                match = re.search(r"/(?:P(\d+)|F(\d{5})\d{3})/", rel)
-                if not match:
-                    continue
-                world = planes.get(match[1] or match[2], "")
-                if not world:
-                    continue
-                data = json.loads(raw)
+                for path in sorted(base.rglob("*.json")):
+                    if path.name.endswith((".layout.json", ".partial.json")):
+                        continue
+                    raw = path.read_text(encoding="utf-8-sig")
+                    if "TriggerPerformance" not in raw:
+                        continue
+                    rel = path.relative_to(root).as_posix()
+                    match = re.search(r"/(?:P(\d+)|F(\d{5})\d{3})/", rel)
+                    if not match:
+                        continue
+                    world = planes.get(match[1] or match[2], "")
+                    if not world:
+                        continue
+                    data = json.loads(raw)
 
-                def walk(node: object) -> None:
-                    if isinstance(node, dict):
-                        if str(node.get("$type", "")).rsplit(".", 1)[-1] == "TriggerPerformance":
-                            key = (str(node.get("PerformanceType", "")), str(node.get("PerformanceID", "")))
-                            for script in paths_by_performance.get(key, ()):
-                                self.script_map_worlds[script].add(world)
-                        for value in node.values():
-                            walk(value)
-                    elif isinstance(node, list):
-                        for item in node:
-                            walk(item)
+                    def walk(node: object) -> None:
+                        if isinstance(node, dict):
+                            if str(node.get("$type", "")).rsplit(".", 1)[-1] == "TriggerPerformance":
+                                key = (str(node.get("PerformanceType", "")), str(node.get("PerformanceID", "")))
+                                for script in paths_by_performance.get(key, ()):
+                                    self.script_map_worlds[script].add(world)
+                            for value in node.values():
+                                walk(value)
+                        elif isinstance(node, list):
+                            for item in node:
+                                walk(item)
 
-                walk(data)
+                    walk(data)
 
         for script, script_worlds in self.script_map_worlds.items():
             owner = VERIFIED_SCRIPT_OWNERS.get(script) or self.performance_owners.get(script)
+            if not owner and (ctx_target := self.contextual_script_owners.get(script)):
+                cur = script.split("/Mission/", 1)[1].split("/", 1)[0] if "/Mission/" in script else ""
+                ctx_ver = (self.verified_missions.get(ctx_target) or {}).get("version", "")
+                cur_ver = (self.verified_missions.get(cur) or {}).get("version", "")
+                if ctx_ver and cur_ver and version_sort_key(ctx_ver) > version_sort_key(cur_ver):
+                    owner = ctx_target
             if not owner and "/Mission/" in script:
                 owner = script.split("/Mission/", 1)[1].split("/", 1)[0]
             if owner:
@@ -450,7 +558,7 @@ class DatasetBuilder:
                 continue
             data = json.loads(path.read_text(encoding="utf-8-sig"))
             owner = str(data.get("OwnerMainMissionID") or "")
-            if owner not in self.missions or data.get("Category") != "Mission":
+            if owner not in self.raw_main_missions or data.get("Category") != "Mission":
                 owner = ""
             for group_key in ("NPCList", "PropList"):
                 for entity in data.get(group_key, ()):
@@ -476,6 +584,10 @@ class DatasetBuilder:
                             script_owners[script].update(owners if len(paths) == 1 else {""})
         return {path: owners for path, owners in script_owners.items() if "" not in owners}
 
+    def materialize_main_missions(self) -> None:
+        for mission_id, details in self.raw_main_missions.items():
+            self.add_mission(mission_id, details)
+
     def add_mission(self, mission_id: str, details: dict | None = None) -> None:
         if mission_id in self.missions:
             return
@@ -484,15 +596,25 @@ class DatasetBuilder:
             item.update(details)
         entry = self.verified_missions.get(mission_id)
         map_world = ""
+        is_unnamed_main = details is not None and mission_id in self.unnamed_main_missions
+        worlds = self.mission_map_worlds.get(mission_id)
         if (
-            details is None
-            and mission_id not in self.main_mission_ids
+            ((details is None and mission_id not in self.main_mission_ids) or is_unnamed_main)
             and (not entry or entry.get("method") not in {"bwiki-task-infobox", "bwiki-chapter-release", "versioned-gameplay-recording"})
         ):
-            worlds = self.mission_map_worlds.get(mission_id)
             if worlds and len(worlds) == 1:
                 map_world = next(iter(worlds))
                 item["world"] = map_world
+        elif details is not None and not is_unnamed_main and worlds and len(worlds) == 1:
+            candidate_world = next(iter(worlds))
+            if item["world"] and candidate_world != item["world"]:
+                self.world_audit_conflicts.append({
+                    "mission_id": mission_id,
+                    "name": item["name"],
+                    "mission_world": item["world"],
+                    "map_world": candidate_world,
+                    "type": item["type"],
+                })
         fields = ("name", "chapter", "world", "type")
         if entry and all(not item[key] or normalize_name(item[key]) == normalize_name(entry.get(key, "")) for key in fields):
             for key in fields:
@@ -508,6 +630,26 @@ class DatasetBuilder:
         item["name"] = item["name"] or f"任务 {mission_id}"
         self.missions[mission_id] = item
         self.conn.execute("INSERT INTO missions(id,name,chapter,world,type) VALUES(:id,:name,:chapter,:world,:type)", item)
+
+    def make_caption_line(self, text: str, mission_id: str, script: str, sequence: int,
+                          position: int | float, branch: str, *, video_id: str, cue_idx: int) -> dict | None:
+        clean_raw = self._resolve_text_joins(text)
+        search = normalize_text(clean_raw)
+        if not search:
+            return None
+        if isinstance(position, float) and position.is_integer():
+            position = int(position)
+        sentence_id = f"caption:{video_id}:{cue_idx}"
+        kind = "caption"
+        stable_source = f"{script}:{sequence}:{position}:{sentence_id}:{kind}"
+        return {
+            "id": hashlib.sha256(stable_source.encode()).hexdigest()[:32],
+            "mission_id": mission_id, "script": script, "sequence": sequence,
+            "position": position, "sentence_id": sentence_id,
+            "speaker": "", "text": clean_raw,
+            "search_text": search, "kind": kind,
+            "branch": branch, "trigger": "",
+        }
 
     def make_line(self, sentence_id: object, mission_id: str, script: str, sequence: int,
                   position: int | float, branch: str, kind: str, trigger: str = "") -> dict | None:
@@ -653,7 +795,10 @@ class DatasetBuilder:
         buffer: list[dict] = []
         size = 0
         for line in lines:
-            if buffer and buffer[-1]["branch"] != line["branch"]:
+            if buffer and (
+                buffer[-1]["branch"] != line["branch"]
+                or (buffer[-1]["kind"] == "caption") != (line["kind"] == "caption")
+            ):
                 self.save_chunk(buffer)
                 buffer, size = [], 0
             # Alternatives are indexed independently, never concatenated as a conversation.
@@ -864,6 +1009,44 @@ class DatasetBuilder:
 
         return visit(task)
 
+    def _extract_video_captions(self, task: dict, script: str = "", sequence_index: int = -1,
+                                *, count_stats: bool = False) -> list[tuple[int, str]]:
+        """Read CutSceneCaption cues referenced by a PlayVideo task."""
+        vid = _extract_int(task.get("VideoID"))
+        if vid is None:
+            return []
+        vid_str = str(vid)
+        if count_stats:
+            key = (script, sequence_index, vid_str)
+            if key in self._seen_video_cues:
+                return []
+            self._seen_video_cues.add(key)
+        cap_rel = self.video_captions.get(vid_str, "")
+        if not cap_rel:
+            if count_stats:
+                self.caption_stats["missing_caption_path"] += 1
+            return []
+        cap_path = (self.root / cap_rel).resolve()
+        if not cap_path.is_relative_to(self.root.resolve()) or not cap_path.is_file():
+            if count_stats:
+                self.caption_stats["missing_caption_file"] += 1
+            return []
+        data = json.loads(cap_path.read_text(encoding="utf-8-sig"))
+        cues: list[tuple[int, str]] = []
+        for idx, entry in enumerate(data.get("CaptionList", ()) if isinstance(data, dict) else ()):
+            if not isinstance(entry, dict):
+                continue
+            raw_text = self.resolve(entry.get("CaptionTextID"))
+            if not raw_text or not normalize_text(raw_text):
+                if count_stats:
+                    self.caption_stats["missing_caption_text"] += 1
+                continue
+            cues.append((idx, raw_text))
+        if count_stats and cues:
+            self.caption_stats["videos"] += 1
+            self.caption_stats["lines"] += len(cues)
+        return cues
+
     def _extract_task_items(self, task: dict) -> tuple[str, list[tuple[object, str, str]]]:
         """Return (short_type, [(sentence_id, kind, trigger), ...]) for one leaf talk task."""
         short_type = str(task.get("$type", "")).rsplit(".", 1)[-1]
@@ -958,7 +1141,13 @@ class DatasetBuilder:
                         seq_triggers.append((task_index, trig_alt_path, trigger))
                     if not expanded:
                         continue
-                    counts = [max(1, len(self._extract_task_items(subtask)[1])) for _, subtask in expanded]
+                    counts = []
+                    for _, subtask in expanded:
+                        short_sub, extracted = self._extract_task_items(subtask)
+                        n_items = len(extracted)
+                        if n_items == 0 and short_sub == "PlayVideo":
+                            n_items = len(self._extract_video_captions(subtask))
+                        counts.append(max(1, n_items))
                     if len(expanded) <= 99 and max(counts) <= 99:
                         for sub_idx, (alt_path, subtask) in enumerate(expanded):
                             base_pos = task_index * 10000 + sub_idx * 100
@@ -983,6 +1172,8 @@ class DatasetBuilder:
             for _, _, _, _, subtask in entries:
                 short_sub, extracted = self._extract_task_items(subtask)
                 if short_sub in DIALOGUE_TASK_TYPES and (short_sub not in VOICE_TASKS or extracted):
+                    has_dialogue = True
+                elif short_sub == "PlayVideo" and self._extract_video_captions(subtask):
                     has_dialogue = True
                 if short_sub in OPTION_LIST_TASKS:
                     has_options = True
@@ -1073,14 +1264,26 @@ class DatasetBuilder:
                             self.conn.execute("INSERT INTO edges VALUES(?,?,?,?)", (script, edge_source, trigger, "option"))
                 if orig_task_index >= 0 and (inlined_sid := inline_transitions.get((sequence_index, orig_task_index))):
                     append_line(self.make_line(inlined_sid, mission_id, script, sequence_index, source_position, line_branch, "dialogue"), alt_label)
-                if task_type.endswith(("PlayTimeline", "PlayVideo")):
-                    self.timeline_scripts[script] = mission_id
                 if task_type.endswith("PlayTimeline"):
+                    self.play_timeline_scripts[script] = mission_id
+                    self.timeline_scripts[script] = mission_id
                     for index, sentence_id in enumerate(VERIFIED_TIMELINE_INSERTS.get(task.get("TimelineName"), ())):
                         if str(sentence_id) in regular_ids:
                             continue
                         append_line(self.make_line(sentence_id, mission_id, script, sequence_index,
                                                    source_position + index, line_branch, "dialogue"), alt_label)
+                elif task_type.endswith("PlayVideo"):
+                    self.timeline_scripts[script] = mission_id
+                    vid_str = str(_extract_int(task.get("VideoID")) or "")
+                    for cue_idx, cap_text in self._extract_video_captions(task, script, sequence_index, count_stats=True):
+                        append_line(
+                            self.make_caption_line(
+                                cap_text, mission_id, script, sequence_index,
+                                source_position + cue_idx, line_branch,
+                                video_id=vid_str, cue_idx=cue_idx,
+                            ),
+                            alt_label,
+                        )
                 # Explicit performance IDs are evidence for a script-level recall association.
                 for field in ("PerformanceID", "StoryPerformanceID"):
                     if task.get(field):
@@ -1188,7 +1391,7 @@ class DatasetBuilder:
                     patterns[mid, script_family].append((family, offset, first, last))
         paths_by_prefix: dict[str, set[tuple[str, str]]] = defaultdict(set)
         calibrated: set[tuple[str, str]] = set()
-        for path, mid in self.timeline_scripts.items():
+        for path, mid in self.play_timeline_scripts.items():
             name = PERFORMANCE_NAME.fullmatch(Path(path).name)
             if not name:
                 continue
@@ -1215,6 +1418,16 @@ class DatasetBuilder:
                     if pid[:7] == mid:
                         prefix = pid[0] + pid[2] + pid[4:]
                         paths_by_prefix[prefix].add((mid, path))
+
+        self._recover_timeline_fingerprints(
+            _accepts_anchored_recovery=_accepts_anchored_recovery,
+            dominant_prefix=dominant_prefix,
+            script_prefix_counts=script_prefix_counts,
+            prefix_missions=prefix_missions,
+            namespace_owners=namespace_owners,
+            paths_by_prefix=paths_by_prefix,
+            calibrated=calibrated,
+        )
         # Older chapters use a different numbering scheme. Recover only gaps
         # bounded by multiple explicit sentence references in a timeline script.
         # A reused prefix cannot establish which mission owns the missing text.
@@ -1459,6 +1672,272 @@ class DatasetBuilder:
                         lines.append(line)
                 self.save_lines(lines)
 
+    def _recover_timeline_fingerprints(
+        self,
+        *,
+        _accepts_anchored_recovery: Callable[[str], bool],
+        dominant_prefix: Callable[[dict[str, int]], str | None],
+        script_prefix_counts: dict[tuple[str, str], dict[str, int]],
+        prefix_missions: dict[str, set[str]],
+        namespace_owners: dict[str, set[str]],
+        paths_by_prefix: dict[str, set[tuple[str, str]]],
+        calibrated: set[tuple[str, str]],
+    ) -> None:
+        """Recover PlayTimeline scenes using full-integer offsets and non-empty ActorList hashes."""
+        if not self.perf_actor_hashes:
+            return
+
+        p7_speaker_hashes: dict[str, set[str]] = defaultdict(set)
+        unused_p7s: set[str] = set()
+        for sid in self.sentences:
+            if sid not in self.used_sentences and len(sid) == 9 and sid.isdigit():
+                p7 = sid[:7]
+                if p7 != "1000000":
+                    unused_p7s.add(p7)
+                    if speaker_hash := self.sentence_speaker_hashes.get(sid):
+                        p7_speaker_hashes[p7].add(speaker_hash)
+
+        already_claimed_p7 = (
+            set(prefix_missions)
+            | set(VERIFIED_TIMELINES)
+            | {p7 for p7 in paths_by_prefix if p7 in unused_p7s}
+        )
+        already_claimed_scripts = {
+            path
+            for p7, pairs in paths_by_prefix.items()
+            if p7 in unused_p7s or p7 in prefix_missions
+            for _, path in pairs
+        }
+        pool_p7 = {p7 for p7 in unused_p7s if p7 not in already_claimed_p7 and p7_speaker_hashes.get(p7)}
+
+        direct_anchors: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        chap_p7s: dict[str, set[int]] = defaultdict(set)
+        anchored_pids: set[str] = set()
+        for (mid, script), counts in script_prefix_counts.items():
+            if script.startswith(("Verified/", "Recovered/")) or "::timeline-" in script:
+                continue
+            if script.startswith("Config/Level/Mission/") and script.rsplit("/", 1)[-1].startswith("Mission_"):
+                continue
+            name = PERFORMANCE_NAME.fullmatch(Path(script).name)
+            dom = dominant_prefix(counts)
+            if name and dom and dom.isdigit():
+                pid = name[1]
+                anchored_pids.add(pid)
+                if pid[:7] == mid and _accepts_anchored_recovery(mid):
+                    direct_anchors[mid].append((int(pid[-2:]), int(dom)))
+                if ch := self.mission_chapters.get(mid):
+                    chap_p7s[ch].add(int(dom))
+
+        for p7, pairs in paths_by_prefix.items():
+            if p7.isdigit() and (p7 in prefix_missions or p7 in unused_p7s):
+                for mid, _ in pairs:
+                    if ch := self.mission_chapters.get(mid):
+                        chap_p7s[ch].add(int(p7))
+
+        unanchored_perfs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        seen_unanchored_pids: set[str] = set()
+        for path, mid in sorted(self.play_timeline_scripts.items()):
+            name = PERFORMANCE_NAME.fullmatch(Path(path).name)
+            if not name:
+                continue
+            pid = name[1]
+            if (
+                pid in anchored_pids
+                or pid in seen_unanchored_pids
+                or path in already_claimed_scripts
+                or (mid, path) in script_prefix_counts
+                or pid[:7] != mid
+                or not _accepts_anchored_recovery(mid)
+                or pid not in self.perf_actor_hashes
+            ):
+                continue
+            seen_unanchored_pids.add(pid)
+            unanchored_perfs[mid].append((pid, path))
+
+        def p7_allowed(mid: str, p7: str) -> bool:
+            owners = namespace_owners.get(p7[:5])
+            return not owners or mid in owners
+
+        def actor_compat(pid: str, p7: str) -> int:
+            ah = self.perf_actor_hashes.get(pid)
+            ph = p7_speaker_hashes.get(p7)
+            if not ah or not ph:
+                return 0
+            if ah == ph:
+                return 2
+            if ah < ph:
+                return 1
+            return -1
+
+        assigned: dict[str, tuple[str, str, str, str]] = {}
+        used_p7: set[str] = set()
+
+        def accept(pid: str, mid: str, path: str, pred_p7: str, tier: str) -> None:
+            assigned[pid] = (mid, path, pred_p7, tier)
+            used_p7.add(pred_p7)
+            pool_p7.discard(pred_p7)
+            paths_by_prefix[pred_p7].add((mid, path))
+            calibrated.add((mid, pred_p7))
+            self.timeline_recovery_tiers[tier] += 1
+            if ch := self.mission_chapters.get(mid):
+                chap_p7s[ch].add(int(pred_p7))
+
+        # Tier 1A: Local full-integer offset within the same mission + non-empty ActorList compat.
+        for mid, perfs in sorted(unanchored_perfs.items()):
+            raw_pts = direct_anchors.get(mid, [])
+            if not raw_pts:
+                continue
+            by_slot: dict[int, set[int]] = defaultdict(set)
+            for s, p in raw_pts:
+                by_slot[s].add(p)
+            pts = sorted((s, next(iter(ps))) for s, ps in by_slot.items() if len(ps) == 1)
+            if not pts:
+                continue
+            for pid, path in sorted(perfs):
+                slot = int(pid[-2:])
+                matched = False
+                for idx in range(len(pts) - 1):
+                    s_left, p_left = pts[idx]
+                    s_right, p_right = pts[idx + 1]
+                    if s_left < slot < s_right and (p_left - s_left) == (p_right - s_right):
+                        pred = str((p_left - s_left) + slot)
+                        if pred in pool_p7 and pred not in used_p7 and p7_allowed(mid, pred) and actor_compat(pid, pred) >= 1:
+                            accept(pid, mid, path, pred, "1A-sand")
+                            matched = True
+                        break
+                if matched:
+                    continue
+                if slot < pts[0][0]:
+                    off = pts[0][1] - pts[0][0]
+                    run_len = 0
+                    for s, p in pts:
+                        if p - s == off:
+                            run_len += 1
+                        else:
+                            break
+                    dist = pts[0][0] - slot
+                    pred = str(off + slot)
+                    if pred in pool_p7 and pred not in used_p7 and p7_allowed(mid, pred) and (
+                        (run_len >= 2 and dist <= 20 and actor_compat(pid, pred) >= 1)
+                        or (len(pts) == 1 and dist <= 5 and actor_compat(pid, pred) == 2)
+                    ):
+                        accept(pid, mid, path, pred, "1A-ext")
+                elif slot > pts[-1][0]:
+                    off = pts[-1][1] - pts[-1][0]
+                    run_len = 0
+                    for s, p in reversed(pts):
+                        if p - s == off:
+                            run_len += 1
+                        else:
+                            break
+                    dist = slot - pts[-1][0]
+                    pred = str(off + slot)
+                    if pred in pool_p7 and pred not in used_p7 and p7_allowed(mid, pred) and (
+                        (run_len >= 2 and dist <= 20 and actor_compat(pid, pred) >= 1)
+                        or (len(pts) == 1 and dist <= 5 and actor_compat(pid, pred) == 2)
+                    ):
+                        accept(pid, mid, path, pred, "1A-ext")
+
+        # Tier 1B-run: Within-chapter unique sequential base offset matching >=2 performances.
+        chap_p4s = {ch: {str(v)[:4] for v in vals} for ch, vals in chap_p7s.items()}
+        chap_bounds = {ch: (min(vals) - 60, max(vals) + 60) for ch, vals in chap_p7s.items() if vals}
+        for mid, perfs in sorted(unanchored_perfs.items()):
+            ch = self.mission_chapters.get(mid)
+            if not ch or ch not in chap_bounds:
+                continue
+            rem = [(pid, path) for pid, path in perfs if pid not in assigned]
+            if len(rem) < 2:
+                continue
+            lo, hi = chap_bounds[ch]
+            p4s = chap_p4s[ch]
+            avail_p7 = {p7 for p7 in pool_p7 if p7[:4] in p4s and lo <= int(p7) <= hi and p7_allowed(mid, p7)}
+            base_votes: dict[int, list[tuple[str, str, str, int]]] = defaultdict(list)
+            for pid, path in rem:
+                slot = int(pid[-2:])
+                for p7 in avail_p7:
+                    compat = actor_compat(pid, p7)
+                    if compat >= 1:
+                        base_votes[int(p7) - slot].append((pid, path, p7, compat))
+            good_bases: list[list[tuple[str, str, str, int]]] = []
+            for base, hits in base_votes.items():
+                if len(hits) >= 2 and (any(c == 2 for _, _, _, c in hits) or len(hits) >= 3):
+                    contradictions = sum(
+                        1 for pid, _ in rem
+                        if (pred := str(base + int(pid[-2:]))) in avail_p7 and actor_compat(pid, pred) < 0
+                    )
+                    if contradictions == 0:
+                        good_bases.append(hits)
+            if len(good_bases) == 1:
+                for pid, path, p7, _ in good_bases[0]:
+                    if pid not in assigned and p7 in pool_p7 and p7 not in used_p7:
+                        accept(pid, mid, path, p7, "1B-run")
+
+        # Tier 1B-uniq: Within-chapter bidirectional unique exact ActorList hash match.
+        by_ch: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        for mid, perfs in sorted(unanchored_perfs.items()):
+            ch = self.mission_chapters.get(mid)
+            if not ch or ch not in chap_bounds:
+                continue
+            for pid, path in perfs:
+                if pid not in assigned:
+                    by_ch[ch].append((pid, path, mid))
+        for ch, items in sorted(by_ch.items()):
+            lo, hi = chap_bounds[ch]
+            p4s = chap_p4s[ch]
+            avail_p7 = [p7 for p7 in sorted(pool_p7) if p7[:4] in p4s and lo <= int(p7) <= hi]
+            for pid, path, mid in items:
+                cands = [p7 for p7 in avail_p7 if p7 not in used_p7 and p7_allowed(mid, p7) and actor_compat(pid, p7) >= 1]
+                if len(cands) == 1 and actor_compat(pid, cands[0]) == 2:
+                    pred = cands[0]
+                    others = [op for op, _, omid in items if op != pid and p7_allowed(omid, pred) and actor_compat(op, pred) >= 1]
+                    if not others:
+                        accept(pid, mid, path, pred, "1B-uniq")
+
+    def build_source_quality_audit(self) -> dict:
+        """Summarize build-time source consistency checks for info persistence."""
+        timeline_by_mission: dict[str, list[str]] = defaultdict(list)
+        for script, mid in sorted(self.play_timeline_scripts.items()):
+            timeline_by_mission[mid].append(script)
+        line_counts = dict(self.conn.execute("SELECT mission_id, count(*) FROM lines GROUP BY mission_id"))
+        db_missions = {
+            row["id"]: dict(row)
+            for row in self.conn.execute("SELECT id, name, world, type, version FROM missions")
+        }
+        zero_line_timelines = []
+        for mid, scripts in sorted(timeline_by_mission.items()):
+            mission = db_missions.get(mid, self.missions.get(mid, {}))
+            if mission.get("type") in NARRATIVE_TYPES and line_counts.get(mid, 0) == 0:
+                zero_line_timelines.append({
+                    "id": mid,
+                    "name": mission.get("name", ""),
+                    "world": mission.get("world", ""),
+                    "type": mission.get("type", ""),
+                    "version": mission.get("version", ""),
+                    "scripts": scripts[:10],
+                })
+        unused_story_p7_counts: dict[str, int] = defaultdict(int)
+        for sid in self.sentences:
+            if sid not in self.used_sentences and len(sid) == 9 and sid.isdigit() and sid[0] in ("1", "2"):
+                p7 = sid[:7]
+                if p7 != "1000000":
+                    unused_story_p7_counts[p7] += 1
+        significant_unlinked = sorted(
+            ((p7, cnt) for p7, cnt in unused_story_p7_counts.items() if cnt >= 3),
+            key=lambda item: (-item[1], item[0]),
+        )
+        imported_captions = self.conn.execute("SELECT count(*) FROM lines WHERE kind='caption'").fetchone()[0]
+        return {
+            "audit_version": 1,
+            "zero_line_timeline_missions": zero_line_timelines,
+            "unlinked_story_p7_groups": len(significant_unlinked),
+            "unlinked_story_p7_lines": sum(cnt for _, cnt in significant_unlinked),
+            "unlinked_story_p7_samples": [{"p7": p7, "lines": cnt} for p7, cnt in significant_unlinked[:20]],
+            "world_conflict_count": len(self.world_audit_conflicts),
+            "world_conflict_samples": self.world_audit_conflicts[:20],
+            "timeline_recovery_tiers": dict(sorted(self.timeline_recovery_tiers.items())),
+            "caption_stats": {**self.caption_stats, "imported_caption_lines": imported_captions},
+        }
+
     def import_verified_scenes(self) -> None:
         for mission_id, script, sentence_ids in VERIFIED_SCENES:
             ids = [str(identifier) for identifier in sentence_ids]
@@ -1557,6 +2036,7 @@ def import_data(source: Path, output: Path, progress: Callable[[dict], None] | N
         from .version_metadata import apply_versions
         verified_versions = apply_versions(conn)
         builder.apply_contextual_script_owners()
+        source_quality_audit = builder.build_source_quality_audit()
         stats = {
             "missions": conn.execute("SELECT count(*) FROM missions").fetchone()[0],
             "lines": builder.line_count, "chunks": builder.chunk_count,
@@ -1576,6 +2056,7 @@ def import_data(source: Path, output: Path, progress: Callable[[dict], None] | N
             "preserved_embedding_inputs": builder.preserved_embedding_inputs,
             "excluded_unlinked_sentences": unlinked_sentence_count,
             "verified_versions": verified_versions,
+            "source_quality_audit": source_quality_audit,
         }
         stats.update(story_counts(conn))
         conn.executemany("INSERT INTO info(key,value) VALUES(?,?)", [(key, json.dumps(value, ensure_ascii=False)) for key, value in stats.items()])
