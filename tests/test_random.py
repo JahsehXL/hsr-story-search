@@ -106,6 +106,24 @@ def test_random_excludes_noise_and_recent_quotes_then_falls_back_with_same_filte
         assert empty["results"] == [] and empty["notice"]
 
 
+def test_random_sample_preserves_filters_and_history_even_when_it_misses(tmp_path):
+    from backend.search import random_dialogue
+
+    path = tmp_path / "sparse.db"
+    make_random_database(path)
+    with open_db(path, readonly=False) as conn:
+        conn.execute("UPDATE lines SET rowid=800 WHERE id='walter-2'")
+        ids = dict(conn.execute("SELECT id,rowid FROM lines"))
+    filters = {"world": "空间站", "character": "老杨"}
+    # A hole, wrong world, recent quote, duplicate quote and noise all miss.
+    miss = [700, ids["express"], ids["walter"], ids["mirror"], ids["punctuation"]]
+    for sample in (miss, miss + [800]):
+        with patch("backend.search.random.sample", return_value=sample) as probe:
+            result = random_dialogue(path, filters, ["walter"])
+            probe.assert_called_once()
+            assert result["line_id"] == "walter-2"
+
+
 def test_random_uses_current_snapshot_but_old_anchor_stays_addressable(random_app, tmp_path):
     app, client = random_app
     before = draw(client, {"character": "三月"})

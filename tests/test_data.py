@@ -1112,6 +1112,19 @@ class DataTests(unittest.TestCase):
         xiao = search_characters(db, "小")
         self.assertEqual(xiao[0], "小机器人")
 
+    def test_indexed_literal_matches_keep_title_and_legacy_results(self):
+        db = Path(self.temp.name) / "indexed.db"
+        import_data(self.root, db)
+        # The title can change independently of the dialogue index.
+        with open_db(db, readonly=False) as conn:
+            conn.execute("UPDATE missions SET name='列车的新任务' WHERE id='1'")
+        queries = ["新任务", "星穹列车", "欢迎来到星穹列车。", "老杨", "三月七", "我选择", "《列车的新任务》"]
+        current = [lexical_search(db, q) for q in queries]
+        self.assertTrue(current[0] and current[0][0]["matched_field"] == "mission")
+        with open_db(db, readonly=False) as conn:
+            conn.execute("DELETE FROM info WHERE key='importer_version'")
+        self.assertEqual(current, [lexical_search(db, q) for q in queries])
+
     def test_matching_missions_exact_and_filters(self):
         texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
         texts.update({
@@ -1154,6 +1167,10 @@ class DataTests(unittest.TestCase):
         self.assertEqual(matching_missions(db, "失控", {"character": "老杨"}), [])
         self.assertEqual(matching_missions(db, "失控", {"character": "三月"})[0]["line_count"], 1)
         self.assertEqual(matching_missions(db, "这是一句无关的台词"), [])
+        with open_db(db, readonly=False) as conn:
+            conn.execute("UPDATE missions SET name='失控' WHERE id='2099999'")
+        self.assertEqual({m["mission_id"] for m in matching_missions(db, "失控")}, {"2011101", "2099999"})
+        self.assertEqual(matching_missions(db, "失控", {"world": "匹诺康尼"})[0]["mission_id"], "2099999")
 
     def test_xxhash64_and_timeline_tier1a_recovery(self):
         self.assertEqual(xxhash64(b""), 0xEF46DB3751D8E999)
