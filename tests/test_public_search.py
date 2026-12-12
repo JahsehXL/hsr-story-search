@@ -5,10 +5,24 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import create_app
+from backend.app import SearchPages, create_app
 from backend.embeddings import EmbeddingError, embed
 from backend.runtime import db_connect
 from helpers import job_for, make_database
+
+
+def test_search_pages_bound_and_expiry():
+    pages = SearchPages(capacity=2, ttl=10)
+    with patch("backend.app.time.monotonic", return_value=0) as clock:
+        pages.put("a", [], False)
+        pages.put("b", [], True)
+        clock.return_value = 9
+        assert pages.get("a") == ([], False)
+        pages.put("c", [], True)
+        assert pages.get("b") is None
+        clock.return_value = 10
+        assert pages.get("a") is None
+        assert pages.get("c") == ([], True)
 
 
 @pytest.fixture
@@ -60,6 +74,54 @@ def test_public_readonly_search_and_admin_access(public_app):
         assert client.post("/api/v1/admin/embedding/test", json={}).status_code == 401
         assert client.post("/api/v1/auth/login", json={"code": "private-test-admin-code", "admin": True}).status_code == 200
         assert client.get("/api/v1/admin/settings").status_code == 200
+
+
+def test_search_pages_preserve_order_and_isolate_criteria(public_app):
+    from backend.search import lexical_search
+
+    runtime = public_app.state.runtime
+    path, snapshot = runtime.active_path()
+    with TestClient(public_app, base_url="https://story.example") as client, \
+            patch("backend.search.lexical_search", wraps=lexical_search) as lookup:
+        def page(**kwargs):
+            payload = {"query": "任务", "mode": "text", "limit": 1, **kwargs}
+            return client.post("/api/v1/search", json=payload).raise_for_status().json()
+
+        first = page()
+        second = page(offset=1, snapshot=snapshot)
+        assert first["total"] == second["total"] == 2
+        assert first["matched_missions"] and not second["matched_missions"]
+        assert first["results"] + second["results"] == page(limit=2)["results"]
+        assert not page(offset=2)["results"]
+        assert lookup.call_count == 1
+        assert page(filters={"character": "三月七"})["total"] == 1
+        page(mode="fuzzy")
+        page(query="列车")
+        assert lookup.call_count == 4
+        with patch.object(runtime, "active_path", return_value=(path, "a" * 24)):
+            assert page()["snapshot"] == "a" * 24
+        assert lookup.call_count == 5
+
+
+def test_hybrid_pages_require_valid_vector_and_success(public_app):
+    runtime = public_app.state.runtime
+    with TestClient(public_app, base_url="https://story.example") as client:
+        def search(vector):
+            return client.post("/api/v1/search", json={
+                "query": "完全无字面关联", "mode": "hybrid", "query_vector": vector,
+            })
+
+        with patch.object(runtime, "semantic_search", side_effect=EmbeddingError("unavailable")):
+            assert search([1, 0, 0]).json()["search_mode"] == "text"
+        with patch.object(runtime, "semantic_search", wraps=runtime.semantic_search) as semantic:
+            for _ in range(2):
+                result = search([1, 0, 0]).json()
+                assert result["search_mode"] == "hybrid" and result["results"][0]["chunk_id"] == 1
+            assert search([0, 1, 0]).json()["results"][0]["chunk_id"] == 2
+            assert search([1, 0]).status_code == 400
+            assert semantic.call_count == 2
+        with patch.object(runtime, "embedding_status", return_value={"index_ready": False}):
+            assert search([1, 0, 0]).json()["search_mode"] == "text"
 
 
 def test_private_reader_permissions(tmp_path, monkeypatch):

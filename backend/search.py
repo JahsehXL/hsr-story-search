@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import re
 from collections import defaultdict
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 from rapidfuzz.distance import LCSseq
@@ -179,7 +179,8 @@ def expand_query(query: str) -> list[str]:
     return values
 
 
-def filter_sql(filters: dict, alias: str = "m", chunk_alias: str = "c", *, line_speaker: bool = False) -> tuple[str, list]:
+def filter_sql(filters: dict, alias: str = "m", chunk_alias: str = "c", *,
+               line_speaker: bool = False, browse: bool = False) -> tuple[str, list]:
     clauses: list[str] = [f"{chunk_alias}.script!='unlinked'", f"{chunk_alias}.mission_id!='unlinked'"]
     args: list = []
     for singular, plural, column in (("world", "worlds", "world"), ("type", "types", "type"),
@@ -193,6 +194,7 @@ def filter_sql(filters: dict, alias: str = "m", chunk_alias: str = "c", *, line_
             args.extend(str(item) for item in values)
     expanded = _expand_character_filter(filters)
     if expanded:
+        character_only = browse and not args
         speaker = f"trim({chunk_alias}.speaker)" if line_speaker else "fl.speaker"
         speaker_clauses = [f"{speaker} IN ({','.join('?' for _ in expanded)})"]
         args.extend(expanded)
@@ -201,8 +203,13 @@ def filter_sql(filters: dict, alias: str = "m", chunk_alias: str = "c", *, line_
             speaker_clauses.append(f"{speaker} LIKE ? ESCAPE '\\'")
             args.append(f"{escaped}%")
         condition = "(" + " OR ".join(speaker_clauses) + ")"
-        clauses.append(condition if line_speaker else
-                       f"EXISTS(SELECT 1 FROM lines fl WHERE fl.chunk_id={chunk_alias}.id AND {condition})")
+        if line_speaker:
+            clauses.append(condition)
+        elif character_only:
+            # With no selective outer query, scan speakers once instead of probing every chunk.
+            clauses.append(f"{chunk_alias}.id IN (SELECT fl.chunk_id FROM lines fl WHERE {condition})")
+        else:
+            clauses.append(f"EXISTS(SELECT 1 FROM lines fl WHERE fl.chunk_id={chunk_alias}.id AND {condition})")
     return (" AND " + " AND ".join(clauses) if clauses else ""), args
 
 
@@ -312,7 +319,7 @@ def random_dialogue(path: Path | str, filters: dict, recent_line_ids: list[str])
 
 
 def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filters: dict | None = None,
-             *, scores_by_chunk: dict[int, tuple[float, str, str]] | None = None) -> list[dict]:
+             *, scores_by_chunk: dict[int, tuple[float, str, str]] | None = None, scorer=None) -> list[dict]:
     if not ids:
         return []
     expanded_chars = _expand_character_filter(filters)
@@ -326,9 +333,11 @@ def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filter
         FROM lines WHERE chunk_id IN ({placeholders}) ORDER BY chunk_id,position""", ids):
         lines_by_chunk[line["chunk_id"]].append(line)
     results = []
+    scorer = scorer or _Scorer(allow_fuzzy)
     variants = expand_query(query) if query else [""]
     words_by_variant = {v: re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", v.lower()) for v in variants}
     content_by_variant = {variant: _extract_content_terms(variant) for variant in variants}
+    terms_by_variant = {v: terms or _subterms(v) for v, terms in content_by_variant.items()}
     topics_by_variant = {variant: _scene_description(terms)[1] for variant, terms in content_by_variant.items()}
     for row in rows:
         item = dict(row)
@@ -345,17 +354,16 @@ def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filter
             line_text_lower = line["search_text"].lower()
             speaker_compact = _compact(line["speaker"])
             for variant in variants:
-                score, match_type, _ = _score_line(variant, line["search_text"], allow_fuzzy)
+                score, match_type, _ = scorer.line(variant, line["search_text"])
                 exact_text = match_type == "exact"
                 if not score:
-                    full_score = _score_fields(variant, {"text": line["search_text"], "speaker": line["speaker"]}, allow_fuzzy)[0]
+                    full_score = scorer.fields(variant, {"text": line["search_text"], "speaker": line["speaker"]})[0]
                     score = full_score * (0.6 if substantive else 0.2)
                 words = words_by_variant[variant]
-                content_terms = content_by_variant[variant]
                 topics = topics_by_variant[variant]
                 topic_line = bool(topics) and all(_term_match_score(term, line_compact) > 0 for term in topics)
                 coverage = sum(len(word) for word in words if word in line_text_lower or word in line_compact)
-                text_sub_cov = sum(len(term) * _term_match_score(term, line_compact) for term in (content_terms or _subterms(variant)))
+                text_sub_cov = sum(len(term) * _term_match_score(term, line_compact) for term in terms_by_variant[variant])
                 speaker_cov = sum(len(word) for word in words if word in speaker_compact) if substantive else 0
                 # The character filter selects a scene. A literal quote still
                 # anchors to the line that contains it, even in a multi-speaker scene.
@@ -383,7 +391,7 @@ def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filter
                 "speaker": item["speaker"], "mission": item["mission_name"],
                 "metadata": item["world"] + " " + item["chapter"] + " " + (item["version"] or ""),
             }
-            best_match = max((_score_fields(variant, fields, allow_fuzzy) for variant in variants), key=lambda value: value[0])
+            best_match = max((scorer.fields(variant, fields) for variant in variants), key=lambda value: value[0])
             item["matched_field"] = best_match[2]
             item["match_type"] = "keyword"
             item["score"] = 0.0
@@ -401,20 +409,41 @@ def _fuzzy_similarity(query: str, value: str) -> float:
     return sim
 
 
-def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False) -> tuple[float, str, str]:
-    """Keep scene text ahead of names and avoid fuzzy matches on inherited metadata."""
+def _query_features(query: str):
     query = query.lower()
-    best = (0.0, "keyword", "text")
-    if not query:
-        return best
     words = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", query)
     query_compact = "".join(words)
     has_punct = any(not ch.isalnum() and not ch.isspace() and not ("\u3400" <= ch <= "\u9fff") for ch in query)
+    content_terms = _extract_content_terms(query) if len(query_compact) >= 5 else []
+    return query, words, query_compact, has_punct, content_terms
+
+
+def _field_text(raw: str) -> tuple[str, str]:
+    value = normalize_text(raw).lower()
+    return value, _compact(value)
+
+
+class _Scorer:
+    """Share work between ranking, character checks and anchor selection for one query."""
+
+    def __init__(self, allow_fuzzy: bool):
+        self.fields = partial(_score_fields, allow_fuzzy=allow_fuzzy,
+                              features=lru_cache(64)(_query_features), prepare=lru_cache(4096)(_field_text))
+        self.line = lru_cache(8192)(partial(_score_line, allow_fuzzy=allow_fuzzy, score=self.fields))
+
+
+def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False, *,
+                  features=_query_features, prepare=_field_text) -> tuple[float, str, str]:
+    """Keep scene text ahead of names and avoid fuzzy matches on inherited metadata."""
+    best = (0.0, "keyword", "text")
+    if not query:
+        return best
+    query, words, query_compact, has_punct, content_terms = features(query)
     exact_weights = {"text": 300.0, "speaker": 280.0, "mission": 220.0, "metadata": 170.0}
     compact_fields = {}
     for field, raw_value in fields.items():
-        value = normalize_text(raw_value).lower()
-        value_compact = compact_fields[field] = _compact(value)
+        value, value_compact = prepare(raw_value)
+        compact_fields[field] = value_compact
         # A chunk can contain consecutive lines from different speakers. Keep
         # their boundaries when deciding whether it contains a literal quote.
         lines = raw_value.splitlines() if field == "text" and "\n" in raw_value else ()
@@ -454,7 +483,6 @@ def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False)
                 best = (150.0, "keyword", "metadata")
     if best[0] and best[1] != "fuzzy":
         return best
-    content_terms = _extract_content_terms(query) if ((len(words) == 1 and len(words[0]) >= 5) or (len(words) >= 2 and len(query_compact) >= 5)) else []
     has_known_entity = len(words) >= 2 and any(term in KNOWN_ENTITIES for term in content_terms)
     if (len(words) == 1 and len(words[0]) >= 5) or has_known_entity:
         if len(content_terms) >= 2:
@@ -479,8 +507,8 @@ def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False)
     return best
 
 
-def _score_line(query: str, text: str, allow_fuzzy: bool) -> tuple[float, str, str]:
-    match = _score_fields(query, {"text": text}, allow_fuzzy)
+def _score_line(query: str, text: str, allow_fuzzy: bool, score) -> tuple[float, str, str]:
+    match = score(query, {"text": text})
     if not allow_fuzzy or (match[0] > 0 and match[1] != "fuzzy"):
         return match
     compact_query = _compact(query)
@@ -574,7 +602,7 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
     query = normalize_text(query)[:500]
     filters = filters or {}
     limit = max(1, min(limit, 500))
-    condition, filter_args = filter_sql(filters)
+    condition, filter_args = filter_sql(filters, browse=not query)
     if not query:
         if not any(bool(v) for v in filters.values()):
             return []
@@ -589,6 +617,7 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
             return _results(conn, ordered, "", False, filters)
     variants = expand_query(query)
     descriptions = [_scene_description(_extract_content_terms(variant)) for variant in variants]
+    scorer = _Scorer(allow_fuzzy)
     expanded_chars = _expand_character_filter(filters)
     candidates: dict[int, tuple[float, str, str]] = {}
     versions_by_id: dict[int, tuple[int, int]] = {}
@@ -600,19 +629,19 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
         for variant in variants:
             escaped = variant.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             pattern = f"%{escaped}%"
-            # A literal Chinese match must contain its bigrams. Keep LIKE for
+            # A literal Chinese match must contain its indexed characters and pairs. Keep LIKE for
             # order and punctuation, and look up titles independently of the FTS context.
-            pairs = re.findall(r"[\u3400-\u9fff]{2}", variant)[:8] if indexed else []
+            literal_terms = re.findall(r"[\u3400-\u9fff]{1,2}", variant)[:8] if indexed else []
             restriction = ""
             params = []
-            if pairs:
+            if literal_terms:
                 restriction = """ AND c.id IN (
                     SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?
                     UNION ALL
                     SELECT id FROM chunks WHERE mission_id IN (
                         SELECT id FROM missions WHERE name LIKE ? ESCAPE '\\' OR version = ?
                     ))"""
-                params = [" AND ".join(dict.fromkeys(pairs)), pattern, variant]
+                params = [" AND ".join(dict.fromkeys(literal_terms)), pattern, variant]
             rows = conn.execute(f"""SELECT c.id FROM chunks c JOIN missions m ON m.id=c.mission_id
                 WHERE (c.text LIKE ? ESCAPE '\\' OR m.name LIKE ? ESCAPE '\\' OR m.version = ?) {condition}{restriction}
                 ORDER BY CAST(substr(m.version, 1, instr(m.version || '.', '.') - 1) AS INTEGER) DESC,
@@ -684,15 +713,18 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
         for row in rows:
             body_text = row["body"] or ""
             fields = {"text": body_text, "speaker": row["speakers"] or "", "mission": row["name"], "metadata": row["world"] + " " + row["chapter"] + " " + (row["version"] or "")}
-            score, match_type, matched_field = max((_score_fields(variant, fields, allow_fuzzy) for variant in variants), key=lambda value: value[0])
+            score, match_type, matched_field = max((scorer.fields(variant, fields) for variant in variants), key=lambda value: value[0])
             if not score and not allow_fuzzy:
                 continue
-            line_match = max(
-                (_score_line(variant, line, allow_fuzzy) for variant in variants for line in body_text.split("\n") if line),
-                key=lambda value: value[0], default=(0.0, "keyword", "text"),
-            )
-            if allow_fuzzy and line_match[0] > score:
-                score, match_type, matched_field = line_match
+            lines = body_text.split("\n")
+            line_scores = (scorer.line(variant, line) for variant in variants for line in lines if line)
+            if allow_fuzzy:
+                line_match = max(line_scores, key=lambda value: value[0], default=(0.0, "keyword", "text"))
+                if line_match[0] > score:
+                    score, match_type, matched_field = line_match
+                strong_line = line_match[0] >= 265.0
+            else:
+                strong_line = any(value[0] >= 265.0 for value in line_scores)
             if score > 0:
                 char_bonus = 0.0
                 if expanded_chars:
@@ -700,7 +732,7 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
                         if "：" in raw_line:
                             spk, ltxt = raw_line.split("：", 1)
                             if _speaker_matches_filter(spk, expanded_chars):
-                                if max((_score_line(variant, ltxt, allow_fuzzy)[0] for variant in variants), default=0.0) > 0:
+                                if any(scorer.line(variant, ltxt)[0] > 0 for variant in variants):
                                     char_bonus = 35.0
                                     break
                 scene_bonus = 0.0
@@ -711,7 +743,7 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
                     if scene_bonus >= 20.0:
                         break
                 type_bonus = 1.5 if row["type"] and row["type"] != "其他任务" else 0.0
-                bonus = (4.0 if line_match[0] >= 265.0 else 0.0) + char_bonus + scene_bonus + type_bonus + min(3.9, max(0.0, -fts_ranks.get(row["id"], 0.0)) * 0.15)
+                bonus = (4.0 if strong_line else 0.0) + char_bonus + scene_bonus + type_bonus + min(3.9, max(0.0, -fts_ranks.get(row["id"], 0.0)) * 0.15)
                 candidates[row["id"]] = (score + bonus, match_type, matched_field)
                 versions_by_id[row["id"]] = version_sort_key(row["version"])
         def _lex_sort_key(identifier: int) -> tuple:
@@ -722,4 +754,4 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
                 return (-tier, -ver_maj, -ver_min, -sc, identifier)
             return (-tier, -int(sc // 8), -ver_maj, -ver_min, -sc, identifier)
         ordered = sorted(candidates, key=_lex_sort_key)[:limit]
-        return _results(conn, ordered, query, allow_fuzzy, filters, scores_by_chunk=candidates)
+        return _results(conn, ordered, query, allow_fuzzy, filters, scores_by_chunk=candidates, scorer=scorer)

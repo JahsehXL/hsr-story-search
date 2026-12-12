@@ -64,6 +64,15 @@ npm --prefix frontend run typecheck
 
 可在 `pytest -q` 后指定测试文件。修改网页后运行 `npm --prefix frontend run build` 更新 `frontend/dist`。涉及剧情时，用同一句台词验证搜索、定位、上下文和分支。
 
+调整关键词或容错搜索前后，可用同一个剧情库对比结果、顺序和台词定位。两次运行分别指定新的输出文件，第二次传入首次生成的基线。
+
+```powershell
+$snapshot = (Get-Content data/current.json -Raw -Encoding utf8 | ConvertFrom-Json).snapshot
+$db = "data/snapshots/$snapshot/story.db"
+.\.venv\Scripts\python.exe -m scripts.check_search $db --output data/search-before.json
+.\.venv\Scripts\python.exe -m scripts.check_search $db --baseline data/search-before.json --output data/search-after.json
+```
+
 [构建与部署](docs/build-guide.md) · [更新剧情数据](docs/data-maintenance.md) · [管理后台与认证](docs/admin-security.md)
 
 ## 开源许可与声明

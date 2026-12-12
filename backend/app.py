@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import zipfile
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -52,6 +52,35 @@ class SearchRequest(BaseModel):
     offset: int = Field(default=0, ge=0, le=1000)
     snapshot: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
     query_vector: list[float] | None = Field(default=None, max_length=32768)
+
+
+class SearchPages:
+    """Keep a bounded set of ranked lists per app, before slicing into pages."""
+
+    def __init__(self, capacity=24, ttl=120):
+        self.capacity = capacity
+        self.ttl = ttl
+        self.lock = threading.Lock()
+        self.entries = OrderedDict()
+
+    def get(self, key):
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry is None:
+                return None
+            expires, rows, truncated = entry
+            if time.monotonic() >= expires:
+                del self.entries[key]
+                return None
+            self.entries.move_to_end(key)
+            return rows, truncated
+
+    def put(self, key, rows, truncated):
+        with self.lock:
+            self.entries[key] = (time.monotonic() + self.ttl, rows, truncated)
+            self.entries.move_to_end(key)
+            if len(self.entries) > self.capacity:
+                self.entries.popitem(last=False)
 
 
 RandomFilterKey = Literal["world", "worlds", "version", "versions", "type", "types", "character", "characters"]
@@ -170,6 +199,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     app = FastAPI(title="星轨剧情检索", version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runtime = runtime
     app.state.search_slots = threading.BoundedSemaphore(8)
+    search_pages = SearchPages()
 
     def limited(bucket: str, maximum: int):
         with rate_lock:
@@ -405,12 +435,32 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             from .data import performance_script_id, version_sort_key
             from .search import lexical_search, matching_missions
             matched_missions = matching_missions(path, query, payload.filters, limit=5) if (query and payload.offset == 0) else []
-            lexical = lexical_search(path, query, payload.filters, limit=500, allow_fuzzy=payload.mode == "fuzzy")
-            semantic = []
             notice = ""
             search_mode = "fuzzy" if payload.mode == "fuzzy" else "text"
-            if payload.mode == "hybrid" and query:
-                if runtime.embedding_status(path)["index_ready"]:
+            hybrid = payload.mode == "hybrid" and bool(query)
+            ready = hybrid and runtime.embedding_status(path)["index_ready"]
+
+            def page(rows, truncated):
+                return {"results": rows[payload.offset:payload.offset + payload.limit],
+                        "matched_missions": matched_missions, "total": len(rows), "truncated": truncated,
+                        "search_mode": search_mode, "notice": notice, "snapshot": snapshot,
+                        "elapsed_ms": round((time.monotonic() - start) * 1000)}
+
+            # Never cache a provider request, credentials or a degraded hybrid response.
+            cache_key = None
+            if not hybrid or (ready and payload.query_vector is not None):
+                identity = [snapshot, payload.mode, query, payload.filters, payload.query_vector if hybrid else None]
+                cache_key = hashlib.sha256(json.dumps(identity).encode()).digest()
+                cached = search_pages.get(cache_key)
+                if cached is not None:
+                    if hybrid:
+                        search_mode = "hybrid"
+                    return page(*cached)
+
+            lexical = lexical_search(path, query, payload.filters, limit=500, allow_fuzzy=payload.mode == "fuzzy")
+            semantic = []
+            if hybrid:
+                if ready:
                     try:
                         semantic = runtime.semantic_search(path, query, payload.filters, limit=500, query_vector=payload.query_vector, visitor_key=visitor_key)
                         search_mode = "hybrid"
@@ -472,7 +522,10 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                         continue
                     seen_dedup.add(dedup_key)
                 ordered.append(item)
-            return {"results": ordered[payload.offset:payload.offset + payload.limit], "matched_missions": matched_missions, "total": len(ordered), "truncated": len(lexical) >= 500 or len(semantic) >= 500, "search_mode": search_mode, "notice": notice, "elapsed_ms": round((time.monotonic() - start) * 1000), "snapshot": snapshot}
+            truncated = len(lexical) >= 500 or len(semantic) >= 500
+            if cache_key is not None and not notice:
+                search_pages.put(cache_key, ordered, truncated)
+            return page(ordered, truncated)
         finally:
             app.state.search_slots.release()
 

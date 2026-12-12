@@ -1118,7 +1118,7 @@ class DataTests(unittest.TestCase):
         # The title can change independently of the dialogue index.
         with open_db(db, readonly=False) as conn:
             conn.execute("UPDATE missions SET name='列车的新任务' WHERE id='1'")
-        queries = ["新任务", "星穹列车", "欢迎来到星穹列车。", "老杨", "三月七", "我选择", "《列车的新任务》"]
+        queries = ["新任务", "星穹列车", "欢迎来到星穹列车。", "老杨", "三月七", "我选择", "《列车的新任务》", "车", "列 车"]
         current = [lexical_search(db, q) for q in queries]
         self.assertTrue(current[0] and current[0][0]["matched_field"] == "mission")
         with open_db(db, readonly=False) as conn:
