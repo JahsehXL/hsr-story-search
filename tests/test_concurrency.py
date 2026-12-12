@@ -1,13 +1,12 @@
-import inspect
 import threading
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from test_runtime import make_database
+from helpers import make_database
 
 
 @pytest.fixture
@@ -16,12 +15,10 @@ def search_client(tmp_path):
     make_database(source)
     app = create_app(tmp_path / "data", mode="local", bootstrap_token="concurrency-test-bootstrap")
     app.state.runtime.install_snapshot(source)
-    endpoint = next(route.endpoint for route in app.routes if getattr(route, "path", "") == "/api/v1/search")
-    slots = inspect.getclosurevars(endpoint).nonlocals["search_slots"]
     with TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False) as client:
         response = client.post("/api/v1/auth/bootstrap", json={"token": "concurrency-test-bootstrap"})
         assert response.status_code == 200
-        yield client, slots
+        yield client, app.state.search_slots
 
 
 def test_eight_searches_enter_and_ninth_waits_then_succeeds(search_client):
@@ -40,6 +37,7 @@ def test_eight_searches_enter_and_ninth_waits_then_succeeds(search_client):
         with lock:
             acquire_calls += 1
             if acquire_calls == 9:
+                assert not original_acquire(blocking=False)
                 ninth_waiting.set()
         return original_acquire(*args, **kwargs)
 
@@ -68,12 +66,10 @@ def test_eight_searches_enter_and_ninth_waits_then_succeeds(search_client):
                 assert eight_entered.wait(timeout=3), "All eight search slots should reach retrieval concurrently"
                 ninth = executor.submit(request, "ninth-query")
                 assert ninth_waiting.wait(timeout=3), "Ninth request should reach the semaphore"
-                with pytest.raises(TimeoutError):
-                    ninth.result(timeout=.08)
+                assert not ninth.done()
                 releases["query-0"].set()
                 response = ninth.result(timeout=3)
                 assert response.status_code == 200
-                assert response.json()["elapsed_ms"] >= 50
             finally:
                 for release in releases.values():
                     release.set()

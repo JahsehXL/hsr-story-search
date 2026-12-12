@@ -1,11 +1,9 @@
-import json
 import sqlite3
 from unittest.mock import patch
 
 from backend.data_maintenance import build_candidate
 from backend.runtime import Runtime
-from test_data_tools import source, provenance
-from test_portability import configured_runtime, fake_vectors, job_for
+from helpers import configured_runtime, fake_vectors, job_for, provenance
 
 
 def finish(runtime, payload):

@@ -295,6 +295,69 @@
       "scripts": {
         "Story/Discussion/Mission/5013701/DS501370154.json": "f3903a3b87ebe0aec44c7486a528a7e570ca1a4e0e18823a5fc6242df71bbec9"
       }
+    },
+    {
+      "id": "scene-luofu-train-prologue",
+      "name": "旧影婆娑，追思错落",
+      "world": "仙舟「罗浮」",
+      "version": "1.0",
+      "sources": [
+        "https://github.com/DimbreathBot/TurnBasedGameData/blob/2c8a218502ebfccaf6e01675b0bdf6948d723bbb/Config/Level/Mission/1020400/MissionInfo_1020400.partial.json",
+        "https://github.com/DimbreathBot/TurnBasedGameData/blob/2c8a218502ebfccaf6e01675b0bdf6948d723bbb/Config/Level/Mission/1020401/Mission_102040101.json"
+      ],
+      "evidence": "任务 1020400 的子任务 102040101 引用同名后续任务目录下的演出 102040101。开场对白在对应的 Act 脚本中。",
+      "scripts": {
+        "Config/Level/Mission/1020401/Act/Act102040101.json": "cdec0697e32033ced6e5fe93383b4129fbe8ac129f3a35c5b9ee64b29b3ed515"
+      },
+      "target_mission": "1020400"
+    },
+    {
+      "id": "scene-amphoreus-sunday-return",
+      "name": "旅者啊，徘徊中忘却失真",
+      "world": "翁法罗斯",
+      "version": "3.6",
+      "sources": [
+        "https://github.com/DimbreathBot/TurnBasedGameData/blob/2c8a218502ebfccaf6e01675b0bdf6948d723bbb/Config/Level/GroupGraph/F10001001/Group_F10001001_G181.json",
+        "https://github.com/DimbreathBot/TurnBasedGameData/blob/2c8a218502ebfccaf6e01675b0bdf6948d723bbb/Config/Level/GroupGraph/F10000003/Group_F10000003_G191.json"
+      ],
+      "evidence": "两处关卡组均在播放 D 型演出 104366119 后完成子任务 104366202。该段描写星期日脱险后的对话。",
+      "scripts": {
+        "Story/Discussion/Mission/1043661/DS104366119.json": "a496c81c9f5550222c32e883f833d39eada09ff22242fc174b09fc2587f546ec"
+      },
+      "target_mission": "1043662"
+    },
+    {
+      "id": "scene-dewlight-manager",
+      "name": "折纸小鸟·朝露公馆",
+      "world": "匹诺康尼",
+      "version": "2.1",
+      "sources": [
+        "https://github.com/iam-akuzihs/StarRailData/commit/0ba49dbbd86b9be6f4be3fc5fa72eefaa65ad443",
+        "https://wiki.biligame.com/sr/草绿经理（朝露公馆）"
+      ],
+      "evidence": "朝露公馆草绿经理两份脚本中的 67 条专属对白初见于 2.1，另有 5 条共用台词。",
+      "scripts": {
+        "Config/Level/Mission/4140303/Act/Act414034001.json": "33873b7e105d731eb716d4b06daaf6b6dc0a30ad7f77b957886456339b11b4b2",
+        "Config/Level/Mission/4140303/Act/Act414034002.json": "5ee22454b9fa0b19621069584b3eec7c276ad78cc38df2a2bf57930cad096390"
+      }
+    },
+    {
+      "id": "scene-dreamclocks-38",
+      "name": "梦境迷钟·未来、帮派与积木",
+      "world": "匹诺康尼",
+      "version": "3.8",
+      "sources": [
+        "https://github.com/DimbreathBot/TurnBasedGameData/commit/f333b9f47bc58e35b293d7caec806fcd5cad31c7"
+      ],
+      "evidence": "未来迷钟、帮派迷钟、积木迷钟的 21 条对白初见于 3.8，与同目录下的 2.6 折纸大学迷钟分开。",
+      "scripts": {
+        "Config/Level/Mission/4015506/Act/Act401550619.json": "4ad9915123902247f8e2bd46ba7d2ec7d32403a0e991233ea9b695a15a86a5e4",
+        "Config/Level/Mission/4015506/Act/Act401550620.json": "bfe48a6aef52399b00f7a31fc45d474658c770da92e2b4c913b7520536eb727f",
+        "Config/Level/Mission/4015506/Act/Act401550621.json": "f1044f7322bc0f80da28552b256aaeb8074b0e931d45772a92e58bdef2508833",
+        "Config/Level/Mission/4015506/Act/Act401550622.json": "de1e17788479676e17b7f73ed0b9f9d9a14454192a2c514cb7d0b2013bea9f0e",
+        "Config/Level/Mission/4015506/Act/Act401550623.json": "69d0bbb1cd292bc97b6fb11a554b72be8a244eec9709effa5b6d274c8d7a434c",
+        "Config/Level/Mission/4015506/Act/Act401550624.json": "732bd3f3e71bb77f9e0adaf65cea676e73fa76c3fdaac52a38bbc40a750f494b"
+      }
     }
   ]
 }

@@ -1,6 +1,5 @@
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 
@@ -9,29 +8,7 @@ from backend.data_maintenance import (
     audit_database, build_candidate, compare_databases, game_version_from_title,
     inspect_source, normalize_provenance, repair_metadata, package_candidate,
 )
-
-
-def write_json(root, name, value):
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-
-
-@pytest.fixture
-def source(tmp_path):
-    root = tmp_path / "raw"
-    write_json(root, "TextMap/TextMapMainCHS.json", {"1": "任务", "2": "对白", "3": "三月七"})
-    write_json(root, "ExcelOutput/MainMission.json", [{"MainMissionID": 1, "Name": {"Hash": 1}, "Type": "Main"}])
-    write_json(root, "ExcelOutput/TalkSentenceConfig.json", [
-        {"TalkSentenceID": 10, "TalkSentenceText": {"Hash": 2}, "TextmapTalkSentenceName": {"Hash": 3}}])
-    write_json(root, "Story/Mission/1/intro.json", {"OnStartSequece": [{"TaskList": [
-        {"$type": "RPG.GameCore.PlayAndWaitSimpleTalk", "SimpleTalkList": [{"TalkSentenceID": 10}]}]}]})
-    return root
-
-
-def provenance(**overrides):
-    return {"repository": "DimbreathBot/TurnBasedGameData", "commit": "a" * 40,
-            "commit_title": "OSPRODWin4.7.0_D17180467_A17176203_L17175930", **overrides}
+from helpers import provenance, write_json
 
 
 def test_candidate_package_roundtrip_for_management_upload(source, tmp_path):
@@ -88,10 +65,11 @@ def test_main_textmap_and_wrapper_build_preserve_source_and_old_database(source,
     write_json(source, "Config/SpecialMissionIDPair.json", {"PairList": [
         {"MainMissionID": 1, "SubMissionIDList": [101]},
     ]})
-    assert inspect_source(source)["input_sha256"] != graph_report["input_sha256"]
+    pair_report = inspect_source(source)
+    assert pair_report["input_sha256"] != cap_report["input_sha256"]
     assert graph_report["input_files"] == report["input_files"] + 1
     write_json(source, graph, {"StartSubMissionList": [102]})
-    assert inspect_source(source)["input_sha256"] != graph_report["input_sha256"]
+    assert inspect_source(source)["input_sha256"] != pair_report["input_sha256"]
     first = tmp_path / "first.db"
     built = build_candidate(source, first, provenance())
     assert built["audit"]["ok"]

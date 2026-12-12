@@ -372,11 +372,6 @@ def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filter
     return [by_id[identifier] for identifier in ids if identifier in by_id]
 
 
-def get_chunks(path: Path | str, ids: list[int], query: str = "") -> list[dict]:
-    with open_db(path) as conn:
-        return _results(conn, ids, normalize_text(query))
-
-
 def _fuzzy_similarity(query: str, value: str) -> float:
     if not query or not value:
         return 0.0
@@ -504,9 +499,9 @@ def matching_missions(path: Path | str, query: str, filters: dict | None = None,
     type_priority = {"开拓任务": 0, "Gap": 1, "开拓续闻": 1, "同行任务": 2, "支线任务": 3}
     with open_db(path) as conn:
         rows = conn.execute(
-            f"""SELECT DISTINCT m.id, m.name, m.chapter, m.world, m.type, m.version, m.version_status
-                FROM missions m JOIN chunks c ON c.mission_id=m.id
-                WHERE 1=1 {condition}""",
+            f"""SELECT m.id, m.name, m.chapter, m.world, m.type, m.version, m.version_status
+                FROM missions m
+                WHERE EXISTS (SELECT 1 FROM chunks c WHERE c.mission_id=m.id {condition})""",
             filter_args,
         ).fetchall()
         matched: list[dict] = []

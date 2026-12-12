@@ -3,7 +3,6 @@ import json
 import os
 import sqlite3
 import tempfile
-import threading
 import unittest
 import zipfile
 from contextlib import contextmanager
@@ -16,27 +15,8 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.embeddings import EmbeddingError, embed
 from backend.runtime import ClosingConnection, Runtime, safe_extract
-
-
-def make_database(path):
-    with sqlite3.connect(path, factory=ClosingConnection) as connection:
-        connection.executescript("""
-        CREATE TABLE info(key TEXT PRIMARY KEY,value TEXT);
-        INSERT INTO info VALUES('schema_version','1');
-        CREATE TABLE missions(id TEXT PRIMARY KEY,name TEXT,chapter TEXT,world TEXT,type TEXT,version TEXT,version_source TEXT,version_status TEXT);
-        CREATE TABLE lines(id TEXT PRIMARY KEY,mission_id TEXT,script TEXT,sequence INTEGER,position INTEGER,sentence_id TEXT,speaker TEXT,text TEXT,search_text TEXT,kind TEXT,branch TEXT,trigger TEXT,chunk_id INTEGER);
-        CREATE TABLE chunks(id INTEGER PRIMARY KEY,stable_id TEXT,mission_id TEXT,script TEXT,sequence INTEGER,branch TEXT,text TEXT,input_text TEXT,content_hash TEXT,line_ids TEXT);
-        CREATE TABLE chunk_lines(chunk_id INTEGER,line_id TEXT);
-        CREATE TABLE edges(script TEXT,source TEXT,target TEXT,kind TEXT);
-        CREATE TABLE recalls(mission_id TEXT,name TEXT);
-        CREATE VIRTUAL TABLE chunks_fts USING fts5(terms);
-        INSERT INTO missions VALUES('1','任务','章节','空间站','Main','','','unknown');
-        INSERT INTO chunks VALUES(1,'a','1','Act1',0,'','回到列车','回到列车','a','["a"]');
-        INSERT INTO chunks VALUES(2,'b','1','Act1',1,'stay','继续调查','继续调查','b','["b"]');
-        INSERT INTO lines VALUES('a','1','Act1',0,0,'1','三月七','回到列车','回到列车','simple_talk','','',1);
-        INSERT INTO lines VALUES('b','1','Act1',1,0,'2','瓦尔特','继续调查','继续调查','simple_talk','stay','',2);
-        INSERT INTO chunk_lines VALUES(1,'a'),(2,'b');
-        """)
+from backend.settings import atomic_json
+from helpers import fake_vectors, job_for, make_database
 
 
 class RuntimeTests(unittest.TestCase):
@@ -82,6 +62,88 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(self.runtime.active_path()[1], current)
         self.assertTrue(self.runtime.active_path(first)[0].is_file())
 
+    def test_failed_annotation_cannot_leak_to_the_next_snapshot(self):
+        root = self.runtime.root
+        legacy = root / "mission-overrides.json"
+        atomic_json(legacy, {"1": ["1.0", "legacy", "verified"]})
+        original = self.runtime.install_snapshot(self.database)
+
+        def fail_publish(path, value):
+            if path == root / "current.json":
+                raise OSError("simulated pointer failure")
+            atomic_json(path, value)
+
+        with patch("backend.runtime.atomic_json", side_effect=fail_publish):
+            with self.assertRaisesRegex(OSError, "pointer failure"):
+                self.runtime.update_mission("1", "9.9", "failed edit", "verified")
+        self.assertEqual(self.runtime.active_path()[1], original)
+        self.assertEqual([p.name for p in (root / "snapshots").iterdir()], [original])
+        self.runtime.install_snapshot(self.database)
+        with sqlite3.connect(self.runtime.active_path()[0], factory=ClosingConnection) as conn:
+            self.assertEqual(conn.execute("SELECT version FROM missions").fetchone()[0], "1.0")
+
+        self.runtime.update_mission("1", "2.0", "saved edit", "verified")
+        self.runtime.rollback()
+        self.runtime.install_snapshot(self.database)
+        with sqlite3.connect(self.runtime.active_path()[0], factory=ClosingConnection) as conn:
+            self.assertEqual(conn.execute("SELECT version FROM missions").fetchone()[0], "2.0")
+
+    def test_package_cancellation_before_and_during_commit(self):
+        runtime = self.runtime
+        previous = runtime.install_snapshot(self.database)
+        archive = runtime.export_package()
+        unpack = runtime.unpack_package
+        install = runtime.install_snapshot
+
+        def run():
+            with patch.object(runtime, "upload_path", return_value=archive):
+                job = runtime.add_job({"kind": "install_package", "upload_id": "a" * 32})
+                runtime.executor.submit(lambda: None).result(timeout=10)
+            return next(item for item in runtime.public_jobs() if item["id"] == job["id"])
+
+        def cancel_before_commit(*args):
+            result = unpack(*args)
+            runtime.control_job(runtime.public_jobs()[0]["id"], "cancel")
+            return result
+
+        with patch.object(runtime, "unpack_package", side_effect=cancel_before_commit):
+            self.assertEqual(run()["status"], "cancelled")
+        self.assertEqual(runtime.active_path()[1], previous)
+
+        def cancel_during_commit(*args):
+            result = install(*args)
+            for action in ("pause", "cancel"):
+                with self.assertRaisesRegex(ValueError, "提交"):
+                    runtime.control_job(runtime.public_jobs()[0]["id"], action)
+            return result
+
+        with patch.object(runtime, "install_snapshot", side_effect=cancel_during_commit):
+            finished = run()
+        self.assertEqual(finished["status"], "completed", finished)
+        self.assertEqual(finished["snapshot"], runtime.active_path()[1])
+        self.assertNotEqual(finished["snapshot"], previous)
+
+    def test_stats_and_catalog_follow_snapshot_and_rollback(self):
+        from backend.data import get_catalog, open_db
+
+        first = self.runtime.install_snapshot(self.database)
+        path, _ = self.runtime.active_path()
+        self.runtime.status_data()["stats"].clear()
+        get_catalog(path, full=False)["worlds"].clear()
+        with patch("backend.data.open_db", side_effect=AssertionError("unexpected rescan")):
+            self.assertEqual(self.runtime.status_data()["stats"]["lines"], 2)
+            self.assertEqual(get_catalog(path, full=False)["worlds"], ["空间站"])
+        with open_db(self.database, readonly=False) as conn:
+            conn.execute("DELETE FROM lines WHERE id='a'")
+            conn.execute("UPDATE missions SET world='列车'")
+        self.runtime.install_snapshot(self.database)
+        self.assertEqual(self.runtime.status_data()["stats"]["lines"], 1)
+        self.assertEqual(get_catalog(self.runtime.active_path()[0], full=False)["worlds"], ["列车"])
+        self.runtime.rollback()
+        self.assertEqual(self.runtime.status_data()["snapshot"], first)
+        self.assertEqual(self.runtime.status_data()["stats"]["lines"], 2)
+        self.assertEqual(get_catalog(self.runtime.active_path()[0], full=False)["worlds"], ["空间站"])
+
     def test_api_budget_and_secret_redaction(self):
         self.runtime.settings.update({"embedding": {"api_key": "secret-test-key"}, "limits": {"daily_api_calls": 1}})
         self.assertEqual(self.runtime.settings.key(), "secret-test-key")
@@ -95,13 +157,8 @@ class RuntimeTests(unittest.TestCase):
     def test_vector_index_cache_compatibility_and_filtered_search(self):
         config = {"base_url": "https://example.com/v1", "model": "test", "dimensions": 3, "api_key": "secret"}
         self.runtime.settings.update({"embedding": config})
-        job = {"id": "test", "status": "running"}
-        self.runtime.controls["test"] = {"pause": threading.Event(), "cancel": threading.Event()}
-
-        def fake(texts, *args, **kwargs):
-            return [[1., 0., 0.] if "列车" in text else [0., 1., 0.] for text in texts]
-
-        with patch("backend.runtime.embed", side_effect=fake) as mock:
+        job = job_for(self.runtime)
+        with patch("backend.runtime.embed", side_effect=fake_vectors) as mock:
             self.runtime.build_index(self.database, job)
             self.runtime.install_snapshot(self.database)
             path, _ = self.runtime.active_path()

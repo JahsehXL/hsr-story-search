@@ -2,7 +2,7 @@
 
 ## 任务版本元数据
 
-`backend/resources/mission_versions.json` 中的任务所属版本信息整理自 BWIKI 任务页面。文件保留 BWIKI 贡献者署名、CC BY-NC-SA 4.0 标记，以及每条记录的来源链接、检索日期和核实方法。
+`backend/resources/mission_versions.json` 中的版本信息主要来自 [BWIKI](https://wiki.biligame.com/sr/)，另有部分记录依据历史游戏数据快照、官方更新说明或实机录像核实。文件保留 BWIKI 贡献者署名、CC BY-NC-SA 4.0 标记，以及每条记录的来源链接、检索日期和核实方法。
 
 使用和再分发受该许可约束的材料时，应遵守署名、非商业使用和相同方式共享等适用条件。[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
 

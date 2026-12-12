@@ -2,7 +2,6 @@ import copy
 import json
 import shutil
 import sqlite3
-import threading
 import zipfile
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -13,26 +12,7 @@ import pytest
 from backend.embeddings import embed
 from backend.runtime import JobCancelled, Runtime, db_connect, public_https_stream, read_info
 from backend.settings import DEFAULTS, Settings, embedding_signature, legacy_embedding_signature
-from test_runtime import make_database
-
-
-def configured_runtime(root):
-    runtime = Runtime(root, "local")
-    runtime.settings.update({"embedding": {
-        "base_url": "https://provider-a.example/v1", "model": "shared-test-model",
-        "dimensions": 3, "query_prefix": "", "document_prefix": "", "api_key": "test-key-a",
-    }})
-    return runtime
-
-
-def job_for(runtime):
-    job = {"id": "portability-test", "status": "running"}
-    runtime.controls[job["id"]] = {"pause": threading.Event(), "cancel": threading.Event()}
-    return job
-
-
-def fake_vectors(texts, *args, **kwargs):
-    return [[1., 0., 0.] if "列车" in text else [0., 1., 0.] for text in texts]
+from helpers import configured_runtime, fake_vectors, job_for, make_database
 
 
 @pytest.fixture

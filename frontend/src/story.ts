@@ -68,11 +68,6 @@ export function formatAltLabel(tag: string): string {
     .join(' · ');
 }
 
-export interface StoryFocus {
-  rootKey: string;
-  selections: Record<string, string>;
-}
-
 export function shareStoryAnchor(lines: DialogueLine[], selections: Record<string, string>, hitId: string) {
   const selectedAnswers = new Set(Object.values(selections));
   const visibleHit = lines.find(line => line.id === hitId && (!line.kind.includes('option') || selectedAnswers.has(line.id)));
@@ -82,38 +77,6 @@ export function shareStoryAnchor(lines: DialogueLine[], selections: Record<strin
     if (line.kind.includes('option') && selectedAnswers.has(line.id)) return line;
   }
   return lines.find(line => line.id === hitId) || lines[0];
-}
-
-export function windowStoryGroup(group: StoryGroup, hitId: string, expanded = false, selections: Record<string, string> = {}) {
-  const selectedAnswers = new Set(Object.values(selections));
-  const anchor = group.lines.find(line => line.id === hitId) || group.lines.find(line => selectedAnswers.has(line.id));
-  const hitIndex = anchor ? group.lines.indexOf(anchor) : -1;
-  if (hitIndex < 0 || group.lines.length <= 10) {
-    return { segments: group.segments, lines: group.lines, canExpand: false, expanded: false, hiddenBefore: 0, hiddenAfter: 0 };
-  }
-  let first = hitIndex;
-  let last = hitIndex;
-  const hitChoice = group.segments.find(segment => segment.kind === 'choice' && segment.choice.options.some(option => option.id === anchor?.id));
-  if (hitChoice?.kind === 'choice') {
-    first = group.lines.findIndex(line => line.id === hitChoice.choice.options[0].id);
-    last = group.lines.findIndex(line => line.id === hitChoice.choice.options[hitChoice.choice.options.length - 1].id);
-  }
-  const start = Math.max(0, first - 3);
-  const end = Math.min(group.lines.length, last + 7);
-  const included = new Set(group.lines.slice(start, end).map(line => line.id));
-  const segments: StorySegment[] = [];
-  for (const segment of group.segments) {
-    if (segment.kind === 'choice') {
-      if (segment.choice.options.some(option => included.has(option.id))) segments.push(segment);
-    } else {
-      const lines = segment.lines.filter(line => included.has(line.id));
-      if (lines.length) segments.push({ kind: 'dialogue', lines });
-    }
-  }
-  const lines = segments.flatMap(segment => segment.kind === 'choice' ? segment.choice.options : segment.lines);
-  const canExpand = lines.length < group.lines.length;
-  if (expanded) return { segments: group.segments, lines: group.lines, canExpand, expanded: canExpand, hiddenBefore: 0, hiddenAfter: 0 };
-  return { segments, lines, canExpand, expanded: false, hiddenBefore: group.lines.findIndex(line => line.id === lines[0].id), hiddenAfter: group.lines.length - group.lines.findIndex(line => line.id === lines[lines.length - 1].id) - 1 };
 }
 
 function branchKey(script: string, branch: string) {
@@ -210,86 +173,6 @@ export function buildStoryModel(lines: DialogueLine[], edges: MissionResponse['e
     }
   }
   return model;
-}
-
-export function focusStory(model: StoryModel, lineId: string, script = ''): StoryFocus {
-  const group = model.byLine.get(lineId) || model.groups.find(item => item.script === script) || model.groups[0];
-  if (!group) return { rootKey: '', selections: {} };
-  for (const segment of group.segments) {
-    if (segment.kind === 'choice' && segment.choice.options.some(line => line.id === lineId)) {
-      return { rootKey: group.key, selections: { [segment.choice.id]: lineId } };
-    }
-  }
-  // A shared destination does not identify which answer the player selected.
-  const parents = model.parents.get(branchKey(group.script, group.node)) || [];
-  if (parents.length === 1 && parents[0].group.key !== group.key) {
-    const parent = parents[0];
-    return { rootKey: parent.group.key, selections: { [parent.choice.id]: parent.option.id } };
-  }
-  return { rootKey: group.key, selections: {} };
-}
-
-export function resolveStory(model: StoryModel, focus: StoryFocus) {
-  const groups: StoryGroup[] = [];
-  const missingTargets: string[] = [];
-  const visited = new Set<string>();
-  const pending = [focus.rootKey];
-  while (pending.length) {
-    const key = pending.shift()!;
-    const group = model.byKey.get(key);
-    if (!group || visited.has(key)) continue;
-    visited.add(key);
-    groups.push(group);
-    const targets: string[] = [];
-    const choices = group.segments.filter(segment => segment.kind === 'choice');
-    for (const segment of choices) {
-      if (segment.kind !== 'choice') continue;
-      const chosen = segment.choice.options.find(option => option.id === focus.selections[segment.choice.id]);
-      if (chosen?.trigger) targets.push(chosen.trigger);
-    }
-    if (!choices.length) {
-      const continuation = model.continuations.get(branchKey(group.script, group.node)) || [];
-      // Multiple targets may represent conditions absent from this text snapshot.
-      if (continuation.length === 1) targets.push(continuation[0]);
-    }
-    for (const target of targets) {
-      const next = groupsAtDestination(model, group.script, target);
-      if (next.length) pending.push(...next.map(item => item.key));
-      else if (!missingTargets.includes(target)) missingTargets.push(target);
-    }
-  }
-  return { groups, missingTargets };
-}
-
-export function withDefaultChoices(model: StoryModel, focus: StoryFocus): StoryFocus {
-  if (!focus.rootKey) return focus;
-  const selections: Record<string, string> = { ...focus.selections };
-  const visited = new Set<string>();
-  const pending = [focus.rootKey];
-  while (pending.length) {
-    const key = pending.shift()!;
-    const group = model.byKey.get(key);
-    if (!group || visited.has(key)) continue;
-    visited.add(key);
-    const targets: string[] = [];
-    const choices = group.segments.filter(segment => segment.kind === 'choice');
-    for (const segment of choices) {
-      if (segment.kind !== 'choice') continue;
-      if (!selections[segment.choice.id] && segment.choice.options[0]) {
-        selections[segment.choice.id] = segment.choice.options[0].id;
-      }
-      const chosen = segment.choice.options.find(option => option.id === selections[segment.choice.id]);
-      if (chosen?.trigger) targets.push(chosen.trigger);
-    }
-    if (!choices.length) {
-      const continuation = model.continuations.get(branchKey(group.script, group.node)) || [];
-      if (continuation.length === 1) targets.push(continuation[0]);
-    }
-    for (const target of targets) {
-      pending.push(...groupsAtDestination(model, group.script, target).map(item => item.key));
-    }
-  }
-  return { rootKey: focus.rootKey, selections };
 }
 
 export function resolveFullMissionStory(

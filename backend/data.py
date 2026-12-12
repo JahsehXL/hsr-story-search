@@ -24,7 +24,7 @@ from .version_metadata import load_metadata, normalize_name
 
 
 SCHEMA_VERSION = 1
-IMPORTER_VERSION = 15
+IMPORTER_VERSION = 16
 SCENE_CONTEXTS = Path(__file__).parent / "resources" / "scene_contexts.json"
 DIALOGUE_ORIGINS = Path(__file__).parent / "resources" / "dialogue_origins.json"
 MISSION_TRIGGER_PATTERN = "Config/Level/Mission/*/Mission_*.json"
@@ -69,6 +69,28 @@ VERIFIED_TIMELINES = {
     "2220506": ("2022005", "Config/Level/Mission/2022005/Act/Act202200506.json"),
     "2220602": ("2022006", "Story/Mission/2022006/Story202200602.json"),
     "2220604": ("2022006", "Story/Discussion/Mission/2022006/DS202200604.json"),
+}
+# Exact clips only. The ranges are inclusive, in playback order, and may split a
+# sentence prefix across performances. Never infer adjacent IDs from these ranges.
+REVIEWED_CLIPS = {
+    # 助蕉 71 的配音 111–112、118–119 分别位于两段对话的前后。
+    "Story/Discussion/Mission/1034212/DS103421201.json": ((103447011, 103447017),),
+    "Story/Discussion/Mission/1034212/DS103421202.json": ((103447911, 103447912),),
+    "Story/Discussion/Mission/1034212/DS103421203.json": ((103447111, 103447121),),
+    "Story/Discussion/Mission/1034212/DS103421204.json": ((103447913, 103447914), (103447211, 103447214)),
+    "Story/Discussion/Mission/1034212/DS103421205.json": ((103447311, 103447321),),
+    "Story/Discussion/Mission/1034212/DS103421206.json": ((103447411, 103447427),),
+    "Story/Discussion/Mission/1034212/DS103421207.json": ((103447511, 103447512),),
+    "Story/Discussion/Mission/1034212/DS103421208.json": ((103447611, 103447611),),
+    "Story/Discussion/Mission/1034212/DS103421209.json": ((103447711, 103447712),),
+    "Story/Discussion/Mission/1034212/DS103421210.json": ((103447811, 103447815),),
+    # 螺丝咕姆和黑塔的对话，第二幕加入「赞达尔」。
+    "Story/Discussion/Mission/1043715/DS104371501.json": ((146791301, 146791322),),
+    "Story/Discussion/Mission/1043715/DS104371502.json": ((146791401, 146791416),),
+    # 飞霄与驭空。222070310–312 是人物介绍。
+    "Story/Mission/2022007/Story202200701.json": ((222070102, 222070105),),
+    "Story/Discussion/Mission/2022007/DS202200702.json": ((222070202, 222070224),),
+    "Story/Discussion/Mission/2022007/DS202200703.json": ((222070302, 222070309),),
 }
 VERIFIED_TIMELINE_INSERTS = {
     # 《异乡异客》：黄泉在谈及「似曾相识」之后的共用收尾。
@@ -294,6 +316,7 @@ class DatasetBuilder:
         self.unverified_timeline_groups: dict[str, dict] = {}
         self.timeline_scripts: dict[str, str] = {}
         self.play_timeline_scripts: dict[str, str] = {}
+        self.reviewed_clips: set[str] = set()
         self.timeline_recovery_tiers: dict[str, int] = defaultdict(int)
         self.world_audit_conflicts: list[dict] = []
         self.caption_stats: dict[str, int] = {
@@ -1009,19 +1032,27 @@ class DatasetBuilder:
 
         return visit(task)
 
+    @staticmethod
+    def _caption_id(task: dict) -> str:
+        if str(task.get("$type", "")).endswith("PlayTimeline"):
+            name = task.get("TimelineName")
+            return name if name in ("CS_Chap01_Act050", "CS_Chap01_Act060", "CS_Chap01_Act070") else ""
+        vid = _extract_int(task.get("VideoID"))
+        return str(vid) if vid is not None else ""
+
     def _extract_video_captions(self, task: dict, script: str = "", sequence_index: int = -1,
                                 *, count_stats: bool = False) -> list[tuple[int, str]]:
-        """Read CutSceneCaption cues referenced by a PlayVideo task."""
-        vid = _extract_int(task.get("VideoID"))
-        if vid is None:
+        """Read video captions or the reviewed Chapter 1 cutscenes without VideoID."""
+        vid_str = self._caption_id(task)
+        if not vid_str:
             return []
-        vid_str = str(vid)
         if count_stats:
             key = (script, sequence_index, vid_str)
             if key in self._seen_video_cues:
                 return []
             self._seen_video_cues.add(key)
-        cap_rel = self.video_captions.get(vid_str, "")
+        cap_rel = (f"Config/CutSceneCaption/{vid_str}_Caption.json" if vid_str.startswith("CS_")
+                   else self.video_captions.get(vid_str, ""))
         if not cap_rel:
             if count_stats:
                 self.caption_stats["missing_caption_path"] += 1
@@ -1145,7 +1176,7 @@ class DatasetBuilder:
                     for _, subtask in expanded:
                         short_sub, extracted = self._extract_task_items(subtask)
                         n_items = len(extracted)
-                        if n_items == 0 and short_sub == "PlayVideo":
+                        if n_items == 0 and short_sub in ("PlayVideo", "PlayTimeline"):
                             n_items = len(self._extract_video_captions(subtask))
                         counts.append(max(1, n_items))
                     if len(expanded) <= 99 and max(counts) <= 99:
@@ -1173,7 +1204,7 @@ class DatasetBuilder:
                 short_sub, extracted = self._extract_task_items(subtask)
                 if short_sub in DIALOGUE_TASK_TYPES and (short_sub not in VOICE_TASKS or extracted):
                     has_dialogue = True
-                elif short_sub == "PlayVideo" and self._extract_video_captions(subtask):
+                elif short_sub in ("PlayVideo", "PlayTimeline") and self._extract_video_captions(subtask):
                     has_dialogue = True
                 if short_sub in OPTION_LIST_TASKS:
                     has_options = True
@@ -1266,15 +1297,17 @@ class DatasetBuilder:
                     append_line(self.make_line(inlined_sid, mission_id, script, sequence_index, source_position, line_branch, "dialogue"), alt_label)
                 if task_type.endswith("PlayTimeline"):
                     self.play_timeline_scripts[script] = mission_id
+                    if (script in REVIEWED_CLIPS and path_owner == mission_id == path.parent.name
+                            and task.get("TimelineName") == script.removesuffix(".json") + "01.playable"):
+                        self.reviewed_clips.add(script)
                     self.timeline_scripts[script] = mission_id
                     for index, sentence_id in enumerate(VERIFIED_TIMELINE_INSERTS.get(task.get("TimelineName"), ())):
                         if str(sentence_id) in regular_ids:
                             continue
                         append_line(self.make_line(sentence_id, mission_id, script, sequence_index,
                                                    source_position + index, line_branch, "dialogue"), alt_label)
-                elif task_type.endswith("PlayVideo"):
+                if task_type.endswith(("PlayVideo", "PlayTimeline")) and (vid_str := self._caption_id(task)):
                     self.timeline_scripts[script] = mission_id
-                    vid_str = str(_extract_int(task.get("VideoID")) or "")
                     for cue_idx, cap_text in self._extract_video_captions(task, script, sequence_index, count_stats=True):
                         append_line(
                             self.make_caption_line(
@@ -1323,6 +1356,19 @@ class DatasetBuilder:
                         if not is_mission_script:
                             self.mission_perf_sentences[mission_id].add(line["sentence_id"])
                         self.save_lines([line])
+
+    def import_reviewed_clips(self) -> None:
+        """Fill only intact, unclaimed clips after all source dialogue has been indexed."""
+        for script in sorted(self.reviewed_clips):
+            mid = self.play_timeline_scripts[script]
+            if self.conn.execute("SELECT 1 FROM lines WHERE mission_id=? AND script=? LIMIT 1", (mid, script)).fetchone():
+                continue
+            ids = [str(n) for start, end in REVIEWED_CLIPS[script] for n in range(start, end + 1)]
+            if any(sid not in self.sentences or sid in self.used_sentences or (mid, sid) in self.voice_lines
+                   for sid in ids):
+                continue
+            lines = [self.make_line(sid, mid, script, 0, i, "", "dialogue") for i, sid in enumerate(ids)]
+            self.save_lines(lines)
 
     def import_timeline_sentences(self) -> None:
         def _accepts_anchored_recovery(mid: str) -> bool:
@@ -2026,6 +2072,7 @@ def import_data(source: Path, output: Path, progress: Callable[[dict], None] | N
         builder.import_verified_scenes()
         verified_scene_lines = builder.line_count - direct_lines
         builder.import_timeline_sentences()
+        builder.import_reviewed_clips()
         timeline_recovered_lines = builder.line_count - direct_lines - verified_scene_lines
         if builder.line_count == 0:
             raise ValueError("没有解析出任何剧情台词，请检查文字映射、任务表和脚本格式")
@@ -2090,38 +2137,38 @@ def version_sort_key(version: str) -> tuple[int, int]:
     return (0, 0)
 
 
-def get_catalog(path: Path | str, *, full: bool = True) -> dict:
+_STORY_WHERE = "EXISTS(SELECT 1 FROM chunks c WHERE c.mission_id=m.id AND c.script!='unlinked' AND c.mission_id!='unlinked')"
+
+
+@lru_cache(maxsize=4)
+def _catalog_summary(path: str, mtime_ns: int, size: int) -> dict:
     with open_db(path) as conn:
-        story_where = "EXISTS(SELECT 1 FROM chunks c WHERE c.mission_id=m.id AND c.script!='unlinked' AND c.mission_id!='unlinked')"
-        worlds = sorted(row[0] for row in conn.execute(f"SELECT DISTINCT m.world FROM missions m WHERE m.world!='' AND {story_where}"))
-        types = sorted(row[0] for row in conn.execute(f"SELECT DISTINCT m.type FROM missions m WHERE m.type!='' AND {story_where}"))
+        worlds = sorted(row[0] for row in conn.execute(f"SELECT DISTINCT m.world FROM missions m WHERE m.world!='' AND {_STORY_WHERE}"))
+        types = sorted(row[0] for row in conn.execute(f"SELECT DISTINCT m.type FROM missions m WHERE m.type!='' AND {_STORY_WHERE}"))
         versions = sorted(
-            (row[0] for row in conn.execute(f"SELECT DISTINCT m.version FROM missions m WHERE m.version!='' AND {story_where}")),
+            (row[0] for row in conn.execute(f"SELECT DISTINCT m.version FROM missions m WHERE m.version!='' AND {_STORY_WHERE}")),
             key=version_sort_key,
             reverse=True,
         )
-        characters = [
-            row[0] for row in conn.execute(
-                "SELECT speaker FROM lines WHERE script!='unlinked' AND mission_id!='unlinked' AND speaker!='' "
-                "GROUP BY speaker ORDER BY count(*) DESC, speaker ASC LIMIT 400"
-            )
-        ]
-        total_characters = conn.execute(
-            "SELECT count(DISTINCT speaker) FROM lines WHERE script!='unlinked' AND mission_id!='unlinked' AND speaker!=''"
-        ).fetchone()[0]
-        result: dict = {
-            "worlds": worlds,
-            "versions": versions,
-            "types": types,
-            "characters": characters,
-            "total_characters": total_characters,
-        }
-        if full:
+    speakers = _speaker_counts(path, mtime_ns, size)
+    return {
+        "worlds": worlds, "versions": versions, "types": types,
+        "characters": [name for name, _ in speakers[:400]], "total_characters": len(speakers),
+    }
+
+
+def get_catalog(path: Path | str, *, full: bool = True) -> dict:
+    target = Path(path).resolve()
+    stat = target.stat()
+    summary = _catalog_summary(str(target), stat.st_mtime_ns, stat.st_size)
+    result = {key: value.copy() if isinstance(value, list) else value for key, value in summary.items()}
+    if full:
+        with open_db(target) as conn:
             info = {row["key"]: json.loads(row["value"]) for row in conn.execute("SELECT * FROM info")}
             info.update(story_counts(conn))
             result["stats"] = info
-            result["missions"] = [dict(row) for row in conn.execute(f"SELECT m.* FROM missions m WHERE {story_where} ORDER BY m.id")]
-        return result
+            result["missions"] = [dict(row) for row in conn.execute(f"SELECT m.* FROM missions m WHERE {_STORY_WHERE} ORDER BY m.id")]
+    return result
 
 
 @lru_cache(maxsize=4)

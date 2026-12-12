@@ -3,7 +3,7 @@ import { apiUrl, downloadJson, post, request } from './api';
 import { DEFAULT_ANNOUNCEMENT, normalizeAnnouncement } from './announcement';
 import type { AnnouncementData } from './announcement';
 import { displayText, errorText, Empty, speakerName } from './presentation';
-import type { FeedbackItem, FeedbackListResponse, FeedbackStorage, Job, Settings, Status } from './types';
+import type { FeedbackItem, FeedbackListResponse, FeedbackStorage, Settings, Status } from './types';
 
 const categoryLabels: Record<string, string> = {
   missing: '剧情遗漏',
@@ -43,7 +43,7 @@ export default function Admin({ status, onRefresh, onToast, onAnnouncementSaved 
   const [apiKey, setApiKey] = useState('');
   const [extra, setExtra] = useState('{}');
   const [source, setSource] = useState('');
-  const [jobs, setJobs] = useState<Job[]>(status.jobs || []);
+  const jobs = status.jobs || [];
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [testResult, setTestResult] = useState('');
@@ -73,9 +73,7 @@ export default function Admin({ status, onRefresh, onToast, onAnnouncementSaved 
   useEffect(() => {
     let alive = true;
     request<Settings>('admin/settings').then(data => { if (alive) { setSettings(data); setExtra(JSON.stringify(data.embedding.extra_body || {}, null, 2)); } }).catch(err => { if (alive) setError(errorText(err)); });
-    async function poll() { try { const data = await request<{ jobs: Job[] }>('admin/jobs'); if (alive) setJobs(data.jobs || []); } catch {} }
-    void poll(); const timer = setInterval(() => void poll(), 2500);
-    return () => { alive = false; clearInterval(timer); };
+    return () => { alive = false; };
   }, []);
 
   useEffect(() => {
@@ -101,7 +99,7 @@ export default function Admin({ status, onRefresh, onToast, onAnnouncementSaved 
   }
   async function startJob(kind: string, args: Record<string, unknown> = {}) {
     await post('admin/jobs', { kind, ...args });
-    const data = await request<{ jobs: Job[] }>('admin/jobs'); setJobs(data.jobs || []); setTab('jobs');
+    setTab('jobs');
     onToast('任务已提交，可在任务列表查看进度');
   }
   async function uploadJob(file: File, kind: string) {
@@ -177,7 +175,7 @@ export default function Admin({ status, onRefresh, onToast, onAnnouncementSaved 
         </section>
         <section className="admin-section"><h3>恢复与诊断</h3><div className="form-actions"><button className="secondary" disabled={!!busy || running} onClick={() => { if (window.confirm('将活动数据恢复到上一份已保留快照，确认继续？')) void action('rollback', () => startJob('rollback')); }}>恢复上一份快照</button><button className="text-button" disabled={!!busy} onClick={() => void action('diagnostics', async () => downloadJson('星轨档案-诊断.json', await request('admin/diagnostics')))}>导出诊断信息 ↗</button></div></section>
       </>}
-      {tab === 'jobs' && <><div className="section-heading"><div><h3>后台任务</h3><p>任务状态自动刷新，切换页面后仍可继续处理。</p></div></div>{jobs.length ? <div className="job-list">{jobs.map(job => <article key={job.id} className="job-card"><div className="job-title"><h4>{labels[job.kind] || job.kind}</h4><span className={`job-state state-${job.status}`}>{labels[job.status] || job.status}</span></div><p>{job.message || job.phase || '等待处理'}</p>{job.total > 0 && <><progress value={job.done || 0} max={job.total} /><div className="progress-caption"><span>{formatNumber(job.done)} / {formatNumber(job.total)}</span><span>{Math.min(100, Math.round(job.done / job.total * 100))}%</span></div></>}{job.error && <div className="error-message">{job.error}</div>}<div className="job-footer"><time>{job.created_at ? new Date(job.created_at).toLocaleString('zh-CN') : ''}</time><div>{job.status === 'running' && <button className="text-button" disabled={!!busy} onClick={() => void action(job.id, async () => { await post(`admin/jobs/${job.id}/pause`); })}>暂停</button>}{['paused', 'failed', 'interrupted', 'cancelled'].includes(job.status) && <button className="text-button" disabled={!!busy} onClick={() => void action(job.id, async () => { await post(`admin/jobs/${job.id}/resume`); })}>继续</button>}{['queued', 'running', 'paused'].includes(job.status) && <button className="text-button danger-text" disabled={!!busy} onClick={() => void action(job.id, async () => { await post(`admin/jobs/${job.id}/cancel`); })}>取消</button>}</div></div></article>)}</div> : <Empty title="暂无后台任务"><p>导入数据或建立索引后，可以在这里查看进度。</p></Empty>}</>}
+      {tab === 'jobs' && <><div className="section-heading"><div><h3>后台任务</h3><p>任务状态自动刷新，切换页面后仍可继续处理。</p></div></div>{jobs.length ? <div className="job-list">{jobs.map(job => <article key={job.id} className="job-card"><div className="job-title"><h4>{labels[job.kind] || job.kind}</h4><span className={`job-state state-${job.status}`}>{labels[job.status] || job.status}</span></div><p>{job.message || job.phase || '等待处理'}</p>{job.total > 0 && <><progress value={job.done || 0} max={job.total} /><div className="progress-caption"><span>{formatNumber(job.done)} / {formatNumber(job.total)}</span><span>{Math.min(100, Math.round(job.done / job.total * 100))}%</span></div></>}{job.error && <div className="error-message">{job.error}</div>}<div className="job-footer"><time>{job.created_at ? new Date(job.created_at).toLocaleString('zh-CN') : ''}</time><div>{job.status === 'running' && job.phase !== 'committing' && <button className="text-button" disabled={!!busy} onClick={() => void action(job.id, async () => { await post(`admin/jobs/${job.id}/pause`); })}>暂停</button>}{['paused', 'failed', 'interrupted', 'cancelled'].includes(job.status) && <button className="text-button" disabled={!!busy} onClick={() => void action(job.id, async () => { await post(`admin/jobs/${job.id}/resume`); })}>继续</button>}{job.phase !== 'committing' && ['queued', 'running', 'paused'].includes(job.status) && <button className="text-button danger-text" disabled={!!busy} onClick={() => void action(job.id, async () => { await post(`admin/jobs/${job.id}/cancel`); })}>取消</button>}</div></div></article>)}</div> : <Empty title="暂无后台任务"><p>导入数据或建立索引后，可以在这里查看进度。</p></Empty>}</>}
       {tab === 'feedback' && <>
         <div className="section-heading">
           <div>

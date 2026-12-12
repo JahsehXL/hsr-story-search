@@ -137,7 +137,6 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     session_lock = threading.RLock()
     rates = defaultdict(deque)
     rate_lock = threading.Lock()
-    search_slots = threading.BoundedSemaphore(8)
     upload_lock = threading.Lock()
     cookie_path = os.environ.get("HSR_PUBLIC_PREFIX", "/")
     if not cookie_path.startswith("/") or not cookie_path.endswith("/"):
@@ -170,6 +169,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
 
     app = FastAPI(title="星轨剧情检索", version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runtime = runtime
+    app.state.search_slots = threading.BoundedSemaphore(8)
 
     def limited(bucket: str, maximum: int):
         with rate_lock:
@@ -384,7 +384,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     def search(payload: SearchRequest, request: Request, user=Depends(reader)):
         limited("search:" + user["id"], runtime.settings.value["limits"]["search_per_minute"])
         start = time.monotonic()
-        if not search_slots.acquire(timeout=5.0):
+        if not app.state.search_slots.acquire(timeout=5.0):
             raise HTTPException(429, "搜索排队等待超时，请稍后重试", headers={"Retry-After": "2"})
         try:
             query = payload.query.strip()
@@ -474,13 +474,13 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                 ordered.append(item)
             return {"results": ordered[payload.offset:payload.offset + payload.limit], "matched_missions": matched_missions, "total": len(ordered), "truncated": len(lexical) >= 500 or len(semantic) >= 500, "search_mode": search_mode, "notice": notice, "elapsed_ms": round((time.monotonic() - start) * 1000), "snapshot": snapshot}
         finally:
-            search_slots.release()
+            app.state.search_slots.release()
 
     @app.post("/api/v1/random")
     def random_story(payload: RandomRequest, user=Depends(reader)):
         limited("search:" + user["id"], runtime.settings.value["limits"]["search_per_minute"])
         start = time.monotonic()
-        if not search_slots.acquire(timeout=5.0):
+        if not app.state.search_slots.acquire(timeout=5.0):
             raise HTTPException(429, "随机剧情排队等待超时，请稍后重试", headers={"Retry-After": "2"})
         try:
             path, snapshot = runtime.active_path()
@@ -495,7 +495,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                 "elapsed_ms": round((time.monotonic() - start) * 1000),
             }
         finally:
-            search_slots.release()
+            app.state.search_slots.release()
 
     @app.get("/api/v1/missions/{identifier}")
     def mission(identifier: str, line_id: str | None = None, script: str | None = None, snapshot: str | None = None, offset: int = 0, limit: int = 1000, user=Depends(reader)):

@@ -1,44 +1,36 @@
-# 管理后台与源站认证
+# 管理后台与认证
 
-本站沿用个人博客写作后台的 Cloudflare Access 应用，统一入口为主站 `/admin/`。文章编辑、图片上传、星轨档案设置、候选数据与任务状态都从该路径访问。
+| 运行方式 | 管理入口 | 身份校验 |
+| --- | --- | --- |
+| 本地启动器 | 浏览器右上角「管理」 | 启动器自动打开页面，以一次性令牌建立会话 |
+| 独立自托管 | 服务端管理 API | `HSR_ADMIN_AUTH=code`，配置见 [Docker 自托管](build-guide.md#docker-自托管) |
+| 统一后台 | 主站 `/admin/` | Cloudflare Access 准入，星轨后端再次校验令牌 |
 
-## 两层身份校验
+服务器版首页只提供检索界面。`HSR_ACCESS_CODE` 控制读者访问，留空时公开只读。管理员凭据另行配置。
 
-Cloudflare Access 在边缘完成登录与准入。博客后台与星轨后端还会分别使用固定团队的 JWKS 公钥校验令牌签名、RS256 算法、签发者、目标 AUD、有效期、用户标识及邮箱白名单。邮箱请求头本身不能建立身份。官方验证方式见 [Cloudflare 文档](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)。
+## 统一后台
 
-星轨后端通过环境变量启用此模式。
+[环境变量示例](../.env.example) 使用 Cloudflare 模式。设置以下参数，`HSR_PUBLIC_PREFIX` 与实际访问路径保持一致，首尾都要有斜杠。
 
 ```dotenv
 HSR_ADMIN_AUTH=cloudflare
 HSR_CF_TEAM_DOMAIN=https://your-team.cloudflareaccess.com
-HSR_CF_AUDIENCE=your-writing-access-application-audience
+HSR_CF_AUDIENCE=your-application-audience
 HSR_CF_ALLOWED_EMAILS=you@example.com
 HSR_ACCESS_CODE=
 HSR_PUBLIC_PREFIX=/tools/hsr/
 ```
 
-CF 模式下配置缺失会导致启动失败，管理请求缺少有效身份会返回 403，旧管理员口令登录及旧直接安装任务的启动或恢复会被拒绝。公开检索继续使用只读接口。本地便携版通过启动器的一次性令牌建立本地会话。
+配置缺失时服务会拒绝启动。后端使用指定团队的 JWKS 核对签名、算法、签发者、受众、时效、用户标识和邮箱白名单。单独的邮箱请求头无法认证。此模式关闭旧口令管理登录，数据更新按[候选审核流程](data-maintenance.md#启用与回滚)执行。
 
-独立自托管也支持原有 `HSR_ADMIN_AUTH=code` 与至少 12 字符的 `HSR_ADMIN_CODE`，由部署者自行配置 HTTPS 和访问策略。
+## 代理与验收
 
-## 统一入口的代理约定
+下面是本站的代理约定。统一后台与反向代理在主仓库之外维护，改动部署时另行核对实际配置。
 
-博客后台服务监听 `127.0.0.1:8091`。认证通过后，仅将白名单内的 `/admin/api/hsr/*` 转发到 `127.0.0.1:8765/api/v1/admin/*`，同时传递 Access 令牌供后端再次验证。代理目标和端口固定。
+- Access 覆盖 `/admin`、`/admin/` 和所有子路径，包括静态资源与 API。
+- 博客后台在 `127.0.0.1:8091` 验证身份，仅将允许的 `/admin/api/hsr/*` 请求转发到 `127.0.0.1:8765/api/v1/admin/*`，传递 Access 令牌。源站监听回环地址，通过 Tunnel 回源。
+- 后台资源返回 `private, no-store`。公开站点封闭管理接口与旧后台资源路径。
 
-部署时让现有 CF 写作应用覆盖 `/admin`、`/admin/` 及所有子路径，包括 `/admin/assets/*` 与 `/admin/api/*`。检查实际应用的路径匹配及账号准入策略。
+本地执行 `.\.venv\Scripts\python.exe -m pytest -q tests/test_access.py tests/test_candidates.py`，验证源站身份校验和候选隔离。部署后另查未登录与无权限访问、旧入口、直接回源、管理员登录、静态资源、分块上传和候选任务。只有在部署环境才能验证实际的边缘策略。
 
-后台脚本与样式由认证后的服务返回，响应使用 `private, no-store`。服务器 Nginx 将旧 `/assets/admin.js`、`/assets/admin.css`、`/assets/writing.js` 及公共站点下的星轨管理接口和后台资源路径封闭。源站监听回环地址，经现有 Tunnel 回源。
-
-## 数据维护
-
-上传原始 ZIP、填写固定上游 SHA 或安装标准数据包时，先生成候选。候选报告包含来源、质量检查、未知版本、差异和索引状态。需要索引时，先核对模型、可复用向量及服务调用量，再为候选构建索引。
-
-发布会重新审计候选，并检查生成候选时的在线基线是否仍然有效。当前在线索引完整而候选缺少匹配索引时，默认要求先补索引。维护者可以明确选择仅关键词发布。快照切换保留上一版用于回滚。
-
-后台提供固定的数据操作，AI 的代码修复、来源调查与部署通过维护流程执行。[数据维护与修复流程](data-maintenance.md)
-
-## 验证入口
-
-修改认证或代理后，检查未登录、伪造邮箱头、伪造签名、过期令牌、错误 AUD/签发者、非白名单账号、旧管理员口令、静态资源的编码点路径及直接回源。认证后的页面还应验证文章编辑、候选任务和分块上传。
-
-`tests/test_access.py` 与 `tests/test_candidates.py` 覆盖源站认证和候选隔离的回归。实际 CF 登录状态与边缘策略需要在部署环境验证，并记录未完成的验证项。
+[认证实现](../backend/cloudflare_access.py) · [Cloudflare 令牌验证文档](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)

@@ -82,4 +82,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # Redirected output on Windows otherwise uses the local code page, which
+    # cannot represent every character in mission titles and diagnostic reports.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     main()

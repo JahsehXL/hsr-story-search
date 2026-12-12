@@ -4,6 +4,7 @@ import { downloadJson, post, request, searchRequest } from './api';
 import { createSemanticSearchClient, indexReady, loadVisitorEndpoint, loadVisitorKey, saveVisitorEndpoint, saveVisitorKey, serverKeyReady, VISITOR_ENDPOINT_STORAGE, VISITOR_KEY_STORAGE } from './semantic';
 import type { SemanticContext } from './semantic';
 import Reader from './Reader';
+import { pollWhileVisible, statusPollDelay } from './status';
 import { cleanMissionName, displayText, speakerName, errorText, missionTypeClass, versionText, Highlight, Empty } from './presentation';
 import {
   DEFAULT_ANNOUNCEMENT, hasUnreadAnnouncement, loadAnnouncementState, markAnnouncementSeen,
@@ -44,10 +45,6 @@ const labels: Record<string, string> = {
   Interlude: '开拓续闻', Gap: '开拓续闻', exact: '原文命中', keyword: '关键词匹配', fuzzy: '错字容错',
   semantic: '剧情相关', hybrid: '描述找剧情', text: '精准关键词', unknown: '版本待核实',
   random: '随机对白',
-  queued: '等待中', running: '进行中', paused: '已暂停', completed: '已完成',
-  failed: '失败', cancelled: '已取消', interrupted: '已中断', succeeded: '已完成',
-  import_directory: '导入目录', import_upload: '导入文件', download_source: '更新原始数据',
-  build_index: '建立语义索引', install_package: '安装数据包', check_update: '检查数据更新', rollback: '恢复上一版',
 };
 
 function formatNumber(value: number | string | undefined) { return typeof value === 'number' ? value.toLocaleString('zh-CN') : value || '—'; }
@@ -547,8 +544,11 @@ export default function App() {
     if (next === 'hybrid' && status && indexReady(status.embedding) && !visitorKey && !serverKeyReady(status.embedding)) setShowVisitorKey(true);
   }
 
+  const statusRequest = useRef(0);
   const refresh = useCallback(async () => {
+    const generation = ++statusRequest.current;
     const result = await request<Status>('status');
+    if (generation !== statusRequest.current) return result;
     setStatus(previous => JSON.stringify(previous) === JSON.stringify(result) ? previous : result);
     return result;
   }, []);
@@ -576,9 +576,11 @@ export default function App() {
       } catch (err) { if (alive) setBootError(errorText(err)); }
     }
     void boot();
-    const timer = setInterval(() => { if (alive) void refresh().catch(() => {}); }, 6000);
-    return () => { alive = false; clearInterval(timer); };
+    return () => { alive = false; };
   }, [refresh]);
+
+  const pollDelay = statusPollDelay(status, showSettings);
+  useEffect(() => pollWhileVisible(refresh, pollDelay), [pollDelay, refresh]);
 
   useEffect(() => {
     if (!readable) return;

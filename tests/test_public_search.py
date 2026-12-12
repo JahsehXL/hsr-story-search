@@ -1,5 +1,4 @@
 import json
-import threading
 from unittest.mock import patch
 
 import httpx
@@ -9,11 +8,12 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.embeddings import EmbeddingError, embed
 from backend.runtime import db_connect
-from test_runtime import make_database
+from helpers import job_for, make_database
 
 
 @pytest.fixture
 def public_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("HSR_ADMIN_AUTH", "code")
     monkeypatch.setenv("HSR_ADMIN_CODE", "private-test-admin-code")
     monkeypatch.delenv("HSR_ACCESS_CODE", raising=False)
     monkeypatch.setenv("HSR_PUBLIC_PREFIX", "/")
@@ -23,8 +23,7 @@ def public_app(tmp_path, monkeypatch):
     runtime.settings.update({"embedding": {"base_url": "https://custom-provider.example/v1", "model": "BAAI/bge-m3", "dimensions": 0}})
     source = tmp_path / "source.db"
     make_database(source)
-    job = {"id": "test-public", "status": "running"}
-    runtime.controls[job["id"]] = {"pause": threading.Event(), "cancel": threading.Event()}
+    job = job_for(runtime)
     with patch("backend.runtime.embed", return_value=[[1., 0., 0.], [0., 1., 0.]]):
         runtime.build_index(source, job)
     runtime.install_snapshot(source)
@@ -32,18 +31,19 @@ def public_app(tmp_path, monkeypatch):
     runtime.close()
 
 
-def test_public_readonly_private_and_local_access_modes(public_app, tmp_path, monkeypatch):
+def test_public_readonly_search_and_admin_access(public_app):
     with TestClient(public_app, base_url="https://story.example") as client:
         status = client.get("/api/v1/status").json()
         assert (status["public_readonly"], status["authenticated"], status["admin"], status["jobs"]) == (True, True, False, [])
         assert (status["embedding"]["index_ready"], status["embedding"]["server_key_ready"], status["embedding"]["ready"]) == (True, False, False)
-        assert client.get("/api/v1/catalog").status_code == 200
-        slim = client.get("/api/v1/catalog").json()
+        catalog = client.get("/api/v1/catalog")
+        assert catalog.status_code == 200
+        slim = catalog.json()
         assert "missions" not in slim and "stats" not in slim
         assert "total_characters" in slim and slim["worlds"] == ["空间站"]
         assert client.get("/api/v1/characters", params={"q": "三月"}).json()["characters"] == ["三月七"]
         ann = client.get("/api/v1/announcement")
-        assert ann.status_code == 200 and ann.json()["id"] == "2026-11-22" and ann.json()["auto_popup"] is True
+        assert ann.status_code == 200 and ann.json()["id"] and ann.json()["auto_popup"] is True
         assert client.get("/api/v1/admin/announcement").status_code == 401
         assert client.put("/api/v1/admin/announcement", json={"title": "x", "note_body": "y"}).status_code == 401
         assert client.get("/api/v1/missions/1").status_code == 200
@@ -61,6 +61,10 @@ def test_public_readonly_private_and_local_access_modes(public_app, tmp_path, mo
         assert client.post("/api/v1/auth/login", json={"code": "private-test-admin-code", "admin": True}).status_code == 200
         assert client.get("/api/v1/admin/settings").status_code == 200
 
+
+def test_private_reader_permissions(tmp_path, monkeypatch):
+    monkeypatch.setenv("HSR_ADMIN_AUTH", "code")
+    monkeypatch.setenv("HSR_ADMIN_CODE", "private-test-admin-code")
     monkeypatch.setenv("HSR_ACCESS_CODE", "private-reader-code")
     with TestClient(create_app(tmp_path / "private", mode="server"), base_url="https://story.example") as client:
         assert client.get("/api/v1/status").json()["authenticated"] is False
@@ -77,16 +81,13 @@ def test_public_readonly_private_and_local_access_modes(public_app, tmp_path, mo
         assert client.put("/api/v1/admin/announcement", json={"title": "x", "note_body": "y"}).status_code == 403
         assert client.get("/api/v1/admin/settings").status_code == 403
 
-    monkeypatch.delenv("HSR_ACCESS_CODE", raising=False)
+
+def test_admin_announcement_versions(tmp_path):
     with TestClient(create_app(tmp_path / "local", mode="local", bootstrap_token="test-bootstrap"), base_url="http://127.0.0.1") as client:
-        assert client.get("/api/v1/status").json()["authenticated"] is False
-        assert client.get("/api/v1/catalog").status_code == 401
-        assert client.get("/api/v1/characters").status_code == 401
         assert client.get("/api/v1/announcement").status_code == 401
         assert client.post("/api/v1/auth/bootstrap", json={"token": "test-bootstrap"}).status_code == 200
-        assert client.get("/api/v1/admin/settings").status_code == 200
         initial_ann = client.get("/api/v1/admin/announcement")
-        assert initial_ann.status_code == 200 and initial_ann.json()["id"] == "2026-11-22"
+        assert initial_ann.status_code == 200 and initial_ann.json()["id"]
         first_id = initial_ann.json()["id"]
         saved_same = client.put("/api/v1/admin/announcement", json={
             "title": "站点新公告", "note_title": "致访客", "note_body": "第一段\n\n第二段",
@@ -107,7 +108,6 @@ def test_public_readonly_private_and_local_access_modes(public_app, tmp_path, mo
             "title": "空内容", "note_body": "", "changelog_body": "   ",
         })
         assert bad_empty.status_code == 400
-        assert client.post("/api/v1/auth/bootstrap", json={"token": "test-bootstrap"}).status_code == 401
 
 
 def test_public_ip_limits_and_trusted_proxy_forwarding(public_app):

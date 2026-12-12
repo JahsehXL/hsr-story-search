@@ -878,6 +878,15 @@ class _MissionOrderBuilder:
         orders: dict[str, dict[str, tuple[float, str]]] = {}
 
         for mid, scripts in mission_scripts.items():
+            # 《死亡蕉社》的并行关卡组会把第六幕排到第二幕前。仅在十幕齐全时
+            # 使用已核对的配音顺序，保留其他来源及后续新增脚本的任务图排序。
+            if mid == "1034212":
+                clips = [f"Story/Discussion/Mission/{mid}/DS{mid}{slot:02d}.json" for slot in range(1, 11)]
+                if set(scripts) == set(clips) and all(
+                    sid.startswith("103447") for sc in clips for sid in script_sids[mid, sc]
+                ):
+                    orders[mid] = {sc: (float(i), "reviewed_voice_order") for i, sc in enumerate(clips, 1)}
+                    continue
             raw_ranks: dict[str, tuple[bool, int, tuple[int, str], int]] = {}
             own = own_maps.get(mid)
             mid_key = self._mid_sort_val(mid)

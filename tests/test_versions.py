@@ -1,9 +1,10 @@
+from collections import Counter
 import json
 import sqlite3
 
 import pytest
 
-from backend.version_metadata import apply_versions, load_metadata, normalize_name
+from backend.version_metadata import DEFAULT_METADATA, apply_versions, load_metadata, normalize_name
 from scripts.sync_versions import build_mappings, fetch_page, is_synthetic_mission_name, main, parse_infobox
 
 
@@ -62,12 +63,17 @@ def test_applier_preserves_curated_values_and_checks_mission_identity():
 
 def test_metadata_validation_and_bundled_catalog(tmp_path):
     entries = load_metadata()
-    assert len(entries) >= 450
+    coverage = json.loads(DEFAULT_METADATA.read_text(encoding="utf-8"))["coverage"]
+    assert entries and len(entries) == coverage["verified_missions"]
+    assert Counter(entry["type"] for entry in entries) == coverage["verified_by_type"]
     for entry in entries:
         if entry["method"] == "versioned-gameplay-recording":
             assert entry["source"].startswith("https://www.bilibili.com/video/")
         elif entry["method"] == "upstream-snapshot-first-appearance":
-            assert entry["source"].startswith("https://github.com/DimbreathBot/TurnBasedGameData/")
+            assert entry["source"].startswith((
+                "https://github.com/DimbreathBot/TurnBasedGameData/",
+                "https://github.com/iam-akuzihs/StarRailData/commit/",
+            ))
         elif entry["method"] == "official-release-notes":
             assert entry["source"].startswith(("https://www.hoyoverse.com/", "https://www.hoyolab.com/"))
         else:

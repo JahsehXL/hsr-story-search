@@ -20,6 +20,7 @@ import uuid
 import zipfile
 from collections import defaultdict
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin, urlsplit
 
@@ -100,6 +101,18 @@ def read_info(path: Path, key: str, default=None):
         return json.loads(row[0])
     except (TypeError, ValueError):
         return row[0]
+
+
+@lru_cache(maxsize=4)
+def _snapshot_stats(path: Path, mtime_ns: int, size: int) -> dict:
+    from .data import open_db
+    with open_db(path) as connection:
+        stats = {name: connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0] for name in ("missions", "lines", "chunks")}
+        stats["characters"] = connection.execute("SELECT COUNT(DISTINCT speaker) FROM lines WHERE speaker!=''").fetchone()[0]
+        stats["narrative_lines"] = connection.execute("SELECT COUNT(*) FROM lines WHERE script!='unlinked' AND mission_id!='unlinked'").fetchone()[0]
+        stats["narrative_chunks"] = connection.execute("SELECT COUNT(*) FROM chunks WHERE script!='unlinked' AND mission_id!='unlinked'").fetchone()[0]
+    stats["game_version"] = read_info(path, "source_provenance", {}).get("game_version", "")
+    return stats
 
 
 def safe_extract(archive: Path, destination: Path, max_bytes: int = 8 * 1024**3) -> None:
@@ -210,28 +223,49 @@ class Runtime:
                 raise ValueError("指定数据快照不存在")
             return path, snapshot
 
-    def install_snapshot(self, database: Path, source: str = "") -> str:
+    def install_snapshot(
+        self, database: Path, source: str = "", *, mission_update: tuple[str, list[str]] | None = None,
+    ) -> str:
         with self.lock:
             self.validate_database(database)
+            pointer = self.root / "current.json"
+            current = json.loads(pointer.read_text(encoding="utf-8")) if pointer.exists() else {}
+            # Keep pending edits local until the same atomic replace publishes both
+            # the new database and the overrides used by future imports.
+            overlays = current.get("mission_overrides")
+            if overlays is None:
+                legacy = self.root / "mission-overrides.json"
+                overlays = json.loads(legacy.read_text(encoding="utf-8")) if legacy.exists() else {}
+            if mission_update:
+                identifier, values = mission_update
+                overlays[identifier] = values
+
             snapshot = uuid.uuid4().hex[:24]
             directory = self.root / "snapshots" / snapshot
             directory.mkdir()
-            shutil.copy2(database, directory / "story.db")
-            with connect(directory / "story.db") as connection:
-                self._upgrade_embedding_metadata(connection)
-                apply_versions(connection)
-            overlay_path = self.root / "mission-overrides.json"
-            if overlay_path.exists():
-                overlays = json.loads(overlay_path.read_text(encoding="utf-8"))
-                with connect(directory / "story.db") as connection:
-                    for identifier, fields in overlays.items():
-                        connection.execute("UPDATE missions SET version=?,version_source=?,version_status=? WHERE id=?", (*fields, identifier))
-            previous = ""
-            pointer = self.root / "current.json"
-            if pointer.exists():
-                previous = json.loads(pointer.read_text(encoding="utf-8"))["snapshot"]
-            atomic_json(directory / "snapshot.json", {"snapshot": snapshot, "created_at": now(), "source": source})
-            atomic_json(pointer, {"snapshot": snapshot, "previous": previous})
+            target = directory / "story.db"
+            metadata = directory / "snapshot.json"
+            try:
+                shutil.copy2(database, target)
+                with connect(target) as connection:
+                    self._upgrade_embedding_metadata(connection)
+                    apply_versions(connection)
+                    connection.executemany(
+                        "UPDATE missions SET version=?,version_source=?,version_status=? WHERE id=?",
+                        ((*fields, identifier) for identifier, fields in overlays.items()),
+                    )
+                atomic_json(metadata, {"snapshot": snapshot, "created_at": now(), "source": source})
+                state = {"snapshot": snapshot, "previous": current.get("snapshot", "")}
+                if overlays:
+                    state["mission_overrides"] = overlays
+                atomic_json(pointer, state)
+            except Exception:
+                # Only discard the unpublished files created by this operation.
+                with contextlib.suppress(OSError):
+                    target.unlink(missing_ok=True)
+                    metadata.unlink(missing_ok=True)
+                    directory.rmdir()
+                raise
             return snapshot
 
     @staticmethod
@@ -274,12 +308,8 @@ class Runtime:
         path, snapshot = self.active_path()
         if not path:
             return {"ready": False, "stats": {}, "snapshot": ""}
-        with connect(path) as connection:
-            stats = {name: connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0] for name in ("missions", "lines", "chunks")}
-            stats["characters"] = connection.execute("SELECT COUNT(DISTINCT speaker) FROM lines WHERE speaker!=''").fetchone()[0]
-            stats["narrative_lines"] = connection.execute("SELECT COUNT(*) FROM lines WHERE script!='unlinked' AND mission_id!='unlinked'").fetchone()[0]
-            stats["narrative_chunks"] = connection.execute("SELECT COUNT(*) FROM chunks WHERE script!='unlinked' AND mission_id!='unlinked'").fetchone()[0]
-        stats["game_version"] = read_info(path, "source_provenance", {}).get("game_version", "")
+        stat = path.stat()
+        stats = _snapshot_stats(path, stat.st_mtime_ns, stat.st_size).copy()
         return {"ready": True, "stats": stats, "snapshot": snapshot}
 
     def embedding_status(self, path: Path | None = None) -> dict:
@@ -364,7 +394,7 @@ class Runtime:
                     raise ValueError("候选数据审计失败：" + "；".join(audit["errors"]))
                 if current and self.embedding_status(current)["index_ready"] and not self.embedding_status(database)["index_ready"] and not payload.get("allow_without_index"):
                     raise ValueError("候选缺少匹配的完整向量索引，请先构建索引，或明确选择仅关键词发布")
-                self._checkpoint(job)
+                self._begin_commit(job)
                 # Publish only if the baseline remained stable during the audit.
                 with self.lock:
                     if self.active_path()[1] != baseline:
@@ -381,7 +411,7 @@ class Runtime:
             audit = audit_database(output)
             if not audit["ok"]:
                 raise ValueError("构建后的候选审计失败：" + "；".join(audit["errors"]))
-            self._checkpoint(job)
+            self._begin_commit(job)
             os.replace(output, database)
             record["audit"] = audit
             record["summary"] = audit["summary"]
@@ -423,7 +453,7 @@ class Runtime:
         if not report["audit"]["ok"]:
             job["result"] = report
             raise ValueError("候选数据审计失败：" + "；".join(report["audit"]["errors"]))
-        self._checkpoint(job)
+        self._begin_commit(job)
         identifier = uuid.uuid4().hex
         directory = self.candidate_directory(identifier)
         directory.mkdir()
@@ -461,10 +491,12 @@ class Runtime:
                     raise ValueError("请先完成当前任务")
                 controls = {"pause": threading.Event(), "cancel": threading.Event()}
                 self.controls[identifier] = controls
-                job.update(status="queued", error="", message="准备继续")
+                job.update(status="queued", phase="queued", error="", message="准备继续")
                 self.executor.submit(self._run_job, job)
             elif not controls or job["status"] not in {"queued", "running", "paused"}:
                 raise ValueError("此任务当前不能执行该操作")
+            elif job.get("phase") == "committing":
+                raise ValueError("正在提交数据，已无法暂停或取消")
             elif action == "pause":
                 controls["pause"].set()
                 job["status"] = "paused"
@@ -486,6 +518,18 @@ class Runtime:
             time.sleep(0.1)
         if controls["cancel"].is_set():
             raise JobCancelled()
+
+    def _begin_commit(self, job: dict) -> None:
+        """Serialize the last cancellation check with pause/cancel requests."""
+        controls = self.controls[job["id"]]
+        while True:
+            self._checkpoint(job)
+            with self.jobs_lock:
+                if controls["cancel"].is_set():
+                    raise JobCancelled()
+                if not controls["pause"].is_set():
+                    job.update(phase="committing", message="正在提交数据")
+                    return
 
     def _progress(self, job: dict, event: dict) -> None:
         self._checkpoint(job)
@@ -576,6 +620,7 @@ class Runtime:
                     raise ValueError("请先安装剧情数据")
                 job["result"] = audit_database(current)
             elif kind == "rollback":
+                self._begin_commit(job)
                 self.rollback()
             elif kind == "check_update":
                 manifest = self.fetch_update_manifest()
@@ -590,7 +635,9 @@ class Runtime:
                     self._download(manifest["package_url"], archive, job, manifest.get("size"))
                     if checksum(archive) != manifest["sha256"]:
                         raise ValueError("下载数据包 SHA-256 不匹配")
-                self.install_package(archive, work / "package")
+                database = self.unpack_package(archive, work / "package")
+                self._begin_commit(job)
+                job["snapshot"] = self.install_snapshot(database, "data-package")
             elif kind == "build_index":
                 current, _ = self.active_path()
                 if not current:
@@ -598,8 +645,8 @@ class Runtime:
                 output = work / "story.db"
                 shutil.copy2(current, output)
                 self.build_index(output, job)
-                self._checkpoint(job)
-                self.install_snapshot(output, "embedding-index")
+                self._begin_commit(job)
+                job["snapshot"] = self.install_snapshot(output, "embedding-index")
             else:
                 if kind == "download_source":
                     repo = self.settings.value["updates"]["repository"]
@@ -634,9 +681,9 @@ class Runtime:
                         connection.execute("INSERT OR REPLACE INTO info(key,value) VALUES(?,?)", ("source_commit", json.dumps(job["source_commit"])))
                 if self.settings.key() and self.settings.value["embedding"]["model"]:
                     self.build_index(output, job)
-                self._checkpoint(job)
-                self.install_snapshot(output, str(source))
-            if kind not in {"activate_candidate", "rollback"}:
+                self._begin_commit(job)
+                job["snapshot"] = self.install_snapshot(output, str(source))
+            if job["phase"] != "committing":
                 self._checkpoint(job)
             job.update(status="completed", phase="completed", message=job.get("message") if kind == "check_update" else "任务完成", finished_at=now())
         except JobCancelled:
@@ -925,7 +972,8 @@ class Runtime:
             if not previous:
                 raise ValueError("没有可以恢复的上一版数据")
             self.active_path(previous)
-            atomic_json(pointer, {"snapshot": previous, "previous": value["snapshot"]})
+            value.update(snapshot=previous, previous=value["snapshot"])
+            atomic_json(pointer, value)
 
     def update_mission(
         self, identifier: str, version: str, source: str, status: str, *, expected_snapshot: str | None = None,
@@ -940,14 +988,11 @@ class Runtime:
                 raise ValueError("版本核验状态无效")
             if status == "verified" and (not version or not source):
                 raise ValueError("已核实版本需要填写版本和依据")
-            overlay_path = self.root / "mission-overrides.json"
-            overlays = json.loads(overlay_path.read_text(encoding="utf-8")) if overlay_path.exists() else {}
             with connect(path) as connection:
                 if not connection.execute("SELECT 1 FROM missions WHERE id=?", (identifier,)).fetchone():
                     raise ValueError("任务不存在")
-            overlays[identifier] = [version[:40], source[:1000], status]
-            atomic_json(overlay_path, overlays)
-            return self.install_snapshot(path, "mission-metadata")
+            fields = [version[:40], source[:1000], status]
+            return self.install_snapshot(path, "mission-metadata", mission_update=(identifier, fields))
 
     def close(self):
         for controls in self.controls.values():

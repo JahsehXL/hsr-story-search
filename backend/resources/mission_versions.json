@@ -5,11 +5,11 @@
   "attribution": "BWIKI contributors, CC BY-NC-SA 4.0 for wiki records. Each record links its evidence.",
   "coverage": {
     "named_missions": 2866,
-    "verified_missions": 2854,
+    "verified_missions": 2866,
     "verified_by_type": {
       "开拓任务": 373,
       "支线任务": 1567,
-      "其他任务": 646,
+      "其他任务": 658,
       "Gap": 106,
       "同行任务": 67,
       "每日任务": 95
@@ -11354,6 +11354,19 @@
       "wiki_type": "支线任务"
     },
     {
+      "id": "3050200",
+      "name": "任务 3050200",
+      "chapter": "",
+      "world": "",
+      "type": "其他任务",
+      "version": "4.5",
+      "source": "https://github.com/DimbreathBot/TurnBasedGameData/commit/5d064ec9bdf7b8983957abc6e45494dd76c8a8fa",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 352000001、352000502、545120025。"
+    },
+    {
       "id": "3050210",
       "name": "二相乐园 · 场景探索对话",
       "chapter": "",
@@ -12874,6 +12887,19 @@
       "wiki_type": "支线任务"
     },
     {
+      "id": "4015501",
+      "name": "任务 4015501",
+      "chapter": "",
+      "world": "匹诺康尼",
+      "type": "其他任务",
+      "version": "2.3",
+      "source": "https://github.com/iam-akuzihs/StarRailData/commit/df89dd1138e751c8b1a62c92fc2bafac421dc18f",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 401550101、401550202、401550226。"
+    },
+    {
       "id": "4015502",
       "name": "梦与钟表维修艺术•二",
       "chapter": "",
@@ -12924,6 +12950,19 @@
       "method": "bwiki-series-infobox",
       "status": "verified",
       "wiki_type": "支线任务"
+    },
+    {
+      "id": "4015506",
+      "name": "任务 4015506",
+      "chapter": "",
+      "world": "匹诺康尼",
+      "type": "其他任务",
+      "version": "2.6",
+      "source": "https://github.com/DimbreathBot/TurnBasedGameData/commit/5e3c0bf598e3062f1d493feb896959b7525c15f7",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 401550601、401551512、401552201。"
     },
     {
       "id": "4015601",
@@ -18136,6 +18175,19 @@
       "status": "verified"
     },
     {
+      "id": "4140303",
+      "name": "任务 4140303",
+      "chapter": "",
+      "world": "匹诺康尼",
+      "type": "其他任务",
+      "version": "2.0",
+      "source": "https://github.com/iam-akuzihs/StarRailData/commit/2a5b4572c0a58edcd829dfd89741522e05676d09",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 414030287、414030801、414031008。"
+    },
+    {
       "id": "4140304",
       "name": "匹诺康尼 · 场景探索对话",
       "chapter": "",
@@ -18194,6 +18246,19 @@
       "retrieved_at": "2026-11-30T00:00:00Z",
       "method": "upstream-snapshot-first-appearance",
       "status": "verified"
+    },
+    {
+      "id": "4140321",
+      "name": "任务 4140321",
+      "chapter": "",
+      "world": "匹诺康尼",
+      "type": "其他任务",
+      "version": "2.2",
+      "source": "https://github.com/iam-akuzihs/StarRailData/commit/bc35ccf172429d6f12480c183d1ba8cc97bfd898",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 414036001、414036905、802213346。"
     },
     {
       "id": "4140322",
@@ -22136,6 +22201,45 @@
       "wiki_type": "其他任务"
     },
     {
+      "id": "5010309",
+      "name": "任务 5010309",
+      "chapter": "",
+      "world": "雅利洛-Ⅵ",
+      "type": "其他任务",
+      "version": "1.3",
+      "source": "https://github.com/iam-akuzihs/StarRailData/commit/503527515bd0f0e6bc49430c0490724481027af3",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 501030901、501030930、501030997。"
+    },
+    {
+      "id": "5010310",
+      "name": "任务 5010310",
+      "chapter": "",
+      "world": "雅利洛-Ⅵ",
+      "type": "其他任务",
+      "version": "1.3",
+      "source": "https://github.com/iam-akuzihs/StarRailData/commit/503527515bd0f0e6bc49430c0490724481027af3",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 501031002、501031017、501031052。"
+    },
+    {
+      "id": "5010315",
+      "name": "任务 5010315",
+      "chapter": "",
+      "world": "",
+      "type": "其他任务",
+      "version": "1.4",
+      "source": "https://github.com/iam-akuzihs/StarRailData/commit/6acdba35cbf80adc100dbde528b1c271f50dcb9d",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 501030360、501031524、501031563。"
+    },
+    {
       "id": "5010316",
       "name": "雅利洛-Ⅵ · 与冰原熊幼崽的对话",
       "chapter": "",
@@ -24045,6 +24149,19 @@
       "method": "upstream-snapshot-first-appearance",
       "status": "verified",
       "wiki_type": "其他任务"
+    },
+    {
+      "id": "5014525",
+      "name": "任务 5014525",
+      "chapter": "",
+      "world": "",
+      "type": "其他任务",
+      "version": "4.5",
+      "source": "https://github.com/DimbreathBot/TurnBasedGameData/commit/5d064ec9bdf7b8983957abc6e45494dd76c8a8fa",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 545250001、545250619、545250779。"
     },
     {
       "id": "5014526",
@@ -27115,6 +27232,19 @@
       "wiki_type": "其他任务"
     },
     {
+      "id": "5040480",
+      "name": "任务 5040480",
+      "chapter": "",
+      "world": "星穹列车",
+      "type": "其他任务",
+      "version": "3.0",
+      "source": "https://github.com/DimbreathBot/TurnBasedGameData/commit/abf111a311406963a57d9ac223b7b65de9142d81",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 504048001、504048318、504048607。"
+    },
+    {
       "id": "5040490",
       "name": "雅利洛-Ⅵ · 场景探索对话",
       "chapter": "",
@@ -28152,6 +28282,19 @@
       "method": "upstream-snapshot-first-appearance",
       "status": "verified",
       "wiki_type": "其他任务"
+    },
+    {
+      "id": "5060100",
+      "name": "任务 5060100",
+      "chapter": "",
+      "world": "匹诺康尼",
+      "type": "其他任务",
+      "version": "2.6",
+      "source": "https://github.com/DimbreathBot/TurnBasedGameData/commit/5e3c0bf598e3062f1d493feb896959b7525c15f7",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 506011001、506011311、506015015。"
     },
     {
       "id": "5340141",
@@ -29490,6 +29633,19 @@
       "method": "bwiki-task-infobox",
       "status": "verified",
       "wiki_type": "支线任务"
+    },
+    {
+      "id": "8001301",
+      "name": "任务 8001301",
+      "chapter": "",
+      "world": "雅利洛-Ⅵ",
+      "type": "其他任务",
+      "version": "1.1",
+      "source": "https://github.com/iam-akuzihs/StarRailData/commit/627c6cc918f8b6b964fc19bd845f8acc3c0db44f",
+      "retrieved_at": "2026-12-12",
+      "method": "upstream-snapshot-first-appearance",
+      "status": "verified",
+      "evidence": "场景组首次出现的专属对白，TalkSentenceID 示例 800122730、800130532、800130934。"
     },
     {
       "id": "8002100",

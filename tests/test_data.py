@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from backend.data import VERIFIED_SCENES, _collapse_mirrored_scripts, get_catalog, get_mission, import_data, normalize_text, open_db, search_characters, search_tokens, xxhash64
 from backend.data_maintenance import update_script_order
-from backend.search import _extract_content_terms, _score_fields, get_chunks, lexical_search, matching_missions, semantic_context_bonus
+from backend.search import _extract_content_terms, _score_fields, lexical_search, matching_missions, semantic_context_bonus
 
 
 BASE_TEXTS = {
@@ -312,7 +312,6 @@ class DataTests(unittest.TestCase):
         with open_db(first_db, readonly=False) as conn:
             conn.execute("INSERT INTO missions(id,name,chapter,world,type) VALUES('unlinked','尚未关联的台词','','','待关联')")
             conn.execute("INSERT INTO chunks(stable_id,mission_id,script,sequence,branch,text,input_text,content_hash,line_ids) VALUES('legacy','unlinked','unlinked',0,'','未关联台词','未关联台词','legacy','[]')")
-            unlinked_id = conn.execute("SELECT id FROM chunks WHERE script='unlinked'").fetchone()[0]
             conn.execute("""INSERT INTO lines SELECT 'intro',mission_id,script,sequence,-1,'999',speaker,'无关的开场白',
                             '无关的开场白',kind,branch,trigger,chunk_id FROM lines WHERE sentence_id='10'""")
             conn.execute("UPDATE missions SET world='星穹列车' WHERE id='1'")
@@ -320,13 +319,13 @@ class DataTests(unittest.TestCase):
             conn.execute("DELETE FROM chunks_fts")
             for row in conn.execute("SELECT id,input_text FROM chunks"):
                 conn.execute("INSERT INTO chunks_fts(rowid,terms) VALUES(?,?)", (row["id"], search_tokens(row["input_text"])))
-        self.assertEqual(get_chunks(first_db, [unlinked_id], "未关联台词"), [])
+        self.assertEqual(lexical_search(first_db, "", {"mission_id": "unlinked"}), [])
         self.assertEqual(lexical_search(first_db, "星穹列车 休息")[0]["text"], "欢迎来到星穹列车。")
         typo_hits = lexical_search(first_db, "星穹列午", allow_fuzzy=True)
         self.assertEqual((typo_hits[0]["text"], typo_hits[0]["matched_field"]), ("欢迎来到星穹列车。", "text"))
         self.assertFalse(any(item["text"] == "我选择离开。" for item in typo_hits))
 
-        # Preserve embedding inputs on metadata fill, invalidate on content/title changes, and verify version/fuzzy/verified scenes.
+    def test_metadata_fill_preserves_embedding_inputs(self):
         self.write("ExcelOutput/MainMission.json", [{"MainMissionID": 1, "Type": "Main"}])
         baseline = Path(self.temp.name) / "without-metadata.db"
         import_data(self.root, baseline)
@@ -340,6 +339,9 @@ class DataTests(unittest.TestCase):
         with open_db(candidate) as conn:
             self.assertEqual(original, conn.execute("SELECT input_text,content_hash FROM chunks ORDER BY id").fetchall())
 
+    def test_changed_content_invalidates_embeddings_and_links_verified_scenes(self):
+        first_db = Path(self.temp.name) / "original.db"
+        import_data(self.root, first_db)
         self.write("ExcelOutput/MainMission.json", [
             {"MainMissionID": 1, "Name": {"Hash": 3}, "Type": "Main"},
             {"MainMissionID": 1054701, "Name": {"Hash": 200}, "WorldID": 3, "ChapterID": 2, "Type": "Main"},
@@ -1149,6 +1151,8 @@ class DataTests(unittest.TestCase):
         self.assertEqual(matching_missions(db, "星际和平公司")[0]["mission_id"], "2099999")
         self.assertEqual(matching_missions(db, "失控", filters={"world": "匹诺康尼"}), [])
         self.assertEqual(matching_missions(db, "失控", filters={"world": "雅利洛-Ⅵ"})[0]["mission_id"], "2011101")
+        self.assertEqual(matching_missions(db, "失控", {"character": "老杨"}), [])
+        self.assertEqual(matching_missions(db, "失控", {"character": "三月"})[0]["line_count"], 1)
         self.assertEqual(matching_missions(db, "这是一句无关的台词"), [])
 
     def test_xxhash64_and_timeline_tier1a_recovery(self):
@@ -1274,6 +1278,70 @@ class DataTests(unittest.TestCase):
         self.assertEqual(m14, {"146791001", "146791101", "146792001", "146792002"})
         self.assertEqual(m15, set())
         self.assertEqual(stats["source_quality_audit"]["timeline_recovery_tiers"], {"1B-run": 2, "1B-uniq": 1})
+
+    def test_named_timeline_captions_preserve_order_and_ignore_unreviewed_names(self):
+        self.add_mission_with_sentences(1010302, [])
+        for name in ("CS_Chap01_Act050", "CS_Chap01_Act999"):
+            self.write(f"Config/CutSceneCaption/{name}_Caption.json", {
+                "CaptionList": [{"CaptionTextID": {"Hash": n}} for n in (11, 12)]
+            })
+        self.write("Config/Level/Mission/1010302/Act/Act101030204.json", {
+            "OnStartSequece": [{"TaskList": [
+                {"$type": "RPG.GameCore.PlayTimeline", "TimelineName": name}
+                for name in ("CS_Chap01_Act050", "CS_Chap01_Act050", "CS_Chap01_Act999", "../CS_Chap01_Act050")
+            ]}]
+        })
+        db = Path(self.temp.name) / "timeline-captions.db"
+        import_data(self.root, db)
+        lines = get_mission(db, "1010302")["lines"]
+        self.assertEqual([(line["sentence_id"], line["text"]) for line in lines], [
+            ("caption:CS_Chap01_Act050:0", BASE_TEXTS["11"]),
+            ("caption:CS_Chap01_Act050:1", BASE_TEXTS["12"]),
+        ])
+
+    def test_reviewed_clips_use_playback_order_and_preserve_explicit_owners(self):
+        ids = [103447911, 103447912, 103447913, 103447914, *range(103447111, 103447122),
+               *range(103447211, 103447215), 103447215, 103447311, 103447611]
+        self.add_mission_with_sentences(1034212, [(n, f"片段{n}") for n in ids])
+        for slot in (2, 3, 4, 5, 8):
+            stem = f"Story/Discussion/Mission/1034212/DS1034212{slot:02d}"
+            self.write(stem + ".json", {"OnStartSequece": [{"TaskList": [{
+                "$type": "RPG.GameCore.PlayTimeline",
+                "TimelineName": stem + ("02.playable" if slot == 8 else "01.playable"),
+            }]}]})
+        self.simple_perf("Config/Level/Mission/1/Act/Act2.json", [103447311])
+        db = Path(self.temp.name) / "reviewed.db"
+        import_data(self.root, db)
+        lines = get_mission(db, "1034212")["lines"]
+        self.assertEqual([int(line["sentence_id"]) for line in lines], [
+            103447911, 103447912, *range(103447111, 103447122), 103447913, 103447914,
+            *range(103447211, 103447215),
+        ])
+        with open_db(db) as conn:
+            self.assertEqual([r[0] for r in conn.execute(
+                "SELECT mission_id FROM lines WHERE sentence_id='103447311'"
+            )], ["1"])
+
+    def test_death_banana_clips_follow_voice_order_across_parallel_mission_groups(self):
+        starts = [103447011, 103447911, 103447111, 103447913, 103447311,
+                  103447411, 103447511, 103447611, 103447711, 103447811]
+        lengths = [7, 2, 11, 2, 11, 17, 2, 1, 2, 5]
+        ids = [sid for first, count in zip(starts, lengths) for sid in range(first, first + count)]
+        ids.extend(range(103447211, 103447215))
+        self.add_mission_with_sentences(1034212, [(n, f"场景 {n}") for n in ids])
+        for slot in range(1, 11):
+            stem = f"Story/Discussion/Mission/1034212/DS1034212{slot:02d}"
+            self.write(stem + ".json", {"OnStartSequece": [{"TaskList": [{
+                "$type": "RPG.GameCore.PlayTimeline", "TimelineName": stem + "01.playable",
+            }]}]})
+        db = Path(self.temp.name) / "voice-order.db"
+        import_data(self.root, db)
+        with open_db(db) as conn:
+            ranks = conn.execute("SELECT script FROM script_order WHERE mission_id='1034212' ORDER BY rank")
+            self.assertEqual([Path(r[0]).stem[-2:] for r in ranks], [f"{i:02d}" for i in range(1, 11)])
+        lines = get_mission(db, "1034212")["lines"]
+        self.assertEqual([int(l["sentence_id"]) for l in lines if l["position"] == 0], starts)
+        self.assertEqual(len(lines), 64)
 
     def test_play_video_captions_container_dedup_and_order(self):
         texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
