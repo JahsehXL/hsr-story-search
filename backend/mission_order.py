@@ -20,6 +20,30 @@ GROUP_GRAPH_PATTERN = re.compile(r"Config/Level/GroupGraph/F(\d+)/Group_F\1_G(\d
 MISSION_INFO_PATTERN = re.compile(r"Config/Level/Mission/(\d+)/MissionInfo_\1(?:\.partial)?\.json$")
 STAGE_BG_TALK_PATTERN = re.compile(r"Config/Level/SubLevelGraph/StageBgTalk_(\d+)\.json$")
 BATTLE_PERFORM_PATTERN = re.compile(r"Story/BattlePerformance/(\d+)/BattlePerform[^/]+\.json$")
+# StageWin clips and replay-only performances without their own graph event.
+# Full script paths avoid collisions between video, dialogue and submission IDs.
+CAPTION_AFTER = {
+    "Story/BattlePerformance/10307040/BattlePerform1030704001.json":
+        ("Config/Level/Mission/1033807/Act/Act103380725.json", .5),
+    "Story/BattlePerformance/20431080/BattlePerform2043108002.json":
+        ("Config/Level/Mission/1040408/Act/Act104040813.json", .5),
+    "Config/Level/Mission/1040504/Act/Act104050438.json":
+        ("Story/Discussion/Mission/1040504/DS104050426.json", .5),
+    "Config/Level/Mission/1043707/Act/Act104370707.json":
+        ("Config/Level/Mission/1043707/Act/Act104370706.json", .5),
+    "Config/Level/Mission/1043708/Act/Act104370898.json":
+        ("Config/Level/Mission/1043708/Act/Act104370899.json", .5),
+    "Config/Level/Mission/1054307/Act/Act105430702.json":
+        ("Recovered/Mission/1054307/1530708.json", .5),
+    "Config/Level/Mission/1054417/Act/Act105441713.json":
+        ("Config/Level/Mission/1054417/Act/Act105441712.json", .5),
+    "Config/Level/Mission/1054417/Act/Act105441715.json":
+        ("Story/Mission/1054417/Story105441706.json", .5),
+    "Config/Level/Mission/1054703/Act/Act105470317.json":
+        ("Story/Mission/1054703/Story105470316.json", .25),
+    "Config/Level/Mission/1054703/Act/Act105470318.json":
+        ("Story/Mission/1054703/Story105470316.json", .5),
+}
 TALK_SENTENCE_SIGNAL = re.compile(r"TalkSentence_(\d+)")
 PERFORMANCE_FILE_PID = re.compile(r"(?:Act|DS|Story)(\d{9})\.json$")
 NESTED_GRAPH_KEYS = ("DialoguePath", "LevelGraph", "TaskListTemplatePath", "InitLevelGraph", "JsonPath", "BattlePerformPath")
@@ -936,6 +960,12 @@ class _MissionOrderBuilder:
                     sc: (float(index), OPTIONAL_SUB_MISSION if key[0] else "mission_graph")
                     for index, (sc, key) in enumerate(ordered, 1)
                 }
+                for sc in scripts:
+                    if sc in raw_ranks or sc not in CAPTION_AFTER:
+                        continue
+                    anchor, offset = CAPTION_AFTER[sc]
+                    if anchor in raw_ranks and orders[mid][anchor][1] == "mission_graph":
+                        orders[mid][sc] = (orders[mid][anchor][0] + offset, "reviewed_caption_order")
         return orders, total_missions, total_scripts
 
 

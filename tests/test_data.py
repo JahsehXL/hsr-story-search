@@ -1422,6 +1422,104 @@ class DataTests(unittest.TestCase):
         self.assertEqual(stats["source_quality_audit"]["caption_stats"]["imported_caption_lines"], 2)
         self.assertLess(ranks["Config/Level/Mission/1/Act/Act1.json"], ranks["Config/Level/Mission/1/Act/Act10000199.json"])
 
+    def test_missing_video_file_requires_exact_video_path_and_complete_text_digest(self):
+        from backend.data import DatasetBuilder
+
+        builder = DatasetBuilder(self.root, None)
+        path = "Config/CutSceneCaption/CS_Check_Caption.json"
+        builder.video_captions = {"501": path, "502": path}
+        builder.caption_fallbacks = {path: {
+            "video_ids": [501], "source": "srt", "hashes": ["12", "11"],
+            "sha256": hashlib.sha256((BASE_TEXTS["12"] + "\n" + BASE_TEXTS["11"]).encode()).hexdigest(),
+        }}
+        task = {"$type": "RPG.GameCore.PlayVideo", "VideoID": 501}
+        self.assertEqual(builder._extract_video_captions(task), [(0, BASE_TEXTS["12"]), (1, BASE_TEXTS["11"])])
+        self.assertEqual(builder._extract_video_captions(dict(task, VideoID=502)), [])
+        self.assertEqual(builder.caption_stats["fallback_mismatch"], 0)
+        builder._extract_video_captions(dict(task, VideoID=502), count_stats=True)
+        builder._extract_video_captions(dict(task, VideoID=502), count_stats=True)
+        builder.texts["11"] = "变更"
+        self.assertEqual(builder._extract_video_captions(task, "changed", count_stats=True), [])
+        del builder.texts["11"]
+        self.assertEqual(builder._extract_video_captions(task, "missing", count_stats=True), [])
+        self.assertEqual(builder.caption_stats["fallback_mismatch"], 3)
+        self.assertEqual([i["reason"] for i in builder.caption_issues], ["video_id", "text_digest", "missing_text"])
+        self.assertEqual(builder.caption_stats["missing_caption_file"], 0)
+        builder.video_captions["503"] = "Config/CutSceneCaption/Unknown.json"
+        builder._extract_video_captions(dict(task, VideoID=503), count_stats=True)
+        self.assertEqual(builder.caption_stats["missing_caption_file"], 1)
+        builder.texts["11"] = BASE_TEXTS["11"]
+        self.write(path, {"CaptionList": [{"CaptionTextID": {"Hash": 10}}]})
+        self.assertEqual(builder._extract_video_captions(task), [(0, BASE_TEXTS["10"])])
+
+    def test_reviewed_battle_qte_and_ending_replay(self):
+        for mid in (1033807, 1043677, 1054703):
+            self.add_mission_with_sentences(mid, [])
+        path = "Config/CutSceneCaption/CS_Test_Caption.json"
+        self.write(path, {"CaptionList": [{"CaptionTextID": {"Hash": 11}}]})
+        self.write("ExcelOutput/VideoConfig.json", [
+            {"VideoID": vid, "CaptionPath": path} for vid in (3760, 4670, 4680, 5613, 5614, 5617)
+        ])
+
+        def clip(script, *tasks):
+            self.write(script, {"OnStartSequece": [{"TaskList": list(tasks)}]})
+
+        def play(vid):
+            return {"$type": "RPG.GameCore.PlayVideo", "VideoID": vid}
+
+        clip("Story/BattlePerformance/10307040/BattlePerform1030704001.json",
+             {"$type": "RPG.GameCore.BattlePlayVideo", "VideoID": 3760})
+        clip("Config/Level/Mission/1043677/Act/Act104367701.json", play(4670), play(4680))
+        clip("Config/Level/Mission/1043677/Act/Act104367702.json", play(4680))
+        clip("Config/Level/Mission/1054703/Act/Act105470317.json", {
+            "$type": "changed", "outro": 5614, "intro": 5613, "loop": 5617, "extra": [{}],
+            "panel": "UI/Talk/Qte/QTEPanel_CS_Chap05_Act641.prefab",
+        })
+        clip("Config/Level/Mission/1054703/Act/Act105470318.json", play(5614))
+        anchor = "Story/Mission/1054703/Story105470316.json"
+        self.simple_perf(anchor, [10])
+        self.write("ExcelOutput/PerformanceC.json", [{"PerformanceID": 105470316, "PerformancePath": anchor}])
+        self.write("Config/Level/Mission/1054703/MissionInfo_1054703.json", {
+            "MainMissionID": 1054703, "StartSubMissionList": [105470301], "FinishSubMissionList": [105470301],
+            "SubMissionList": [{"ID": 105470301, "TakeType": "Auto",
+                                "MissionJsonPath": "Config/Level/Mission/1054703/Mission_105470301.json"}],
+        })
+        clip("Config/Level/Mission/1054703/Mission_105470301.json",
+             {"$type": "RPG.GameCore.TriggerPerformance", "PerformanceType": "C", "PerformanceID": 105470316})
+        db = Path(self.temp.name) / "reviewed-captions.db"
+        import_data(self.root, db)
+        with open_db(db) as conn:
+            ordered = [r[0] for r in conn.execute(
+                "SELECT script FROM script_order WHERE mission_id='1054703' ORDER BY rank")]
+            self.assertEqual(ordered, [anchor, "Config/Level/Mission/1054703/Act/Act105470317.json",
+                                       "Config/Level/Mission/1054703/Act/Act105470318.json"])
+            actual = [tuple(r) for r in conn.execute(
+                "SELECT mission_id, sentence_id FROM lines WHERE kind='caption' ORDER BY mission_id, script, position")]
+        self.assertEqual(actual, [
+            ("1033807", "caption:3760:0"), ("1043677", "caption:4670:0"), ("1043677", "caption:4680:0"),
+            ("1054703", "caption:5613:0"), ("1054703", "caption:5614:0"),
+        ])
+
+    def test_caption_audit_reports_unrecognized_qte_and_missing_text(self):
+        from backend.data_maintenance import audit_database
+
+        self.add_mission_with_sentences(1054703, [])
+        self.write("ExcelOutput/VideoConfig.json", [
+            {"VideoID": 3780, "CaptionPath": "Config/CutSceneCaption/CS_Chap03_Act131_Caption.json"},
+        ])
+        self.write("Config/Level/Mission/1054703/Act/Act105470317.json", {"OnStartSequece": [{"TaskList": [
+            {"$type": "changed", "intro": 5613, "loop": 5617, "outro": 5614, "panel": "other.prefab"},
+            {"$type": "RPG.GameCore.PlayVideo", "VideoID": 3780},
+        ]}]})
+        db = Path(self.temp.name) / "mismatch.db"
+        import_data(self.root, db)
+        audit = audit_database(db)
+        self.assertTrue({"fallback_mismatch", "qte_unrecognized"} <= set(audit["warnings"]))
+        quality = audit["source_quality_audit"]
+        self.assertEqual(quality["caption_stats"]["missing_caption_file"], 0)
+        self.assertEqual([(e["video_id"], e["reason"]) for e in quality["caption_issues"]],
+                         [("5613", "qte_unrecognized"), ("3780", "missing_text")])
+
     def test_unnamed_mission_plane_world_override_and_conflict_audit(self):
         texts = json.loads((self.root / "TextMap/TextMapCHS.json").read_text(encoding="utf-8"))
         texts.update({"301": "翁法罗斯", "302": "哀丽秘榭", "303": "有名冲突任务"})

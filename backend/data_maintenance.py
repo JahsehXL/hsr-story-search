@@ -214,6 +214,11 @@ def audit_database(database: Path | str) -> dict:
                 result["source_quality_audit"] = source_quality_audit
                 if source_quality_audit.get("zero_line_timeline_missions"):
                     result["warnings"].append("zero_line_timeline_missions")
+                caption_stats = source_quality_audit.get("caption_stats", {})
+                if isinstance(caption_stats, dict):
+                    for issue in ("fallback_mismatch", "qte_unrecognized"):
+                        if caption_stats.get(issue):
+                            result["warnings"].append(issue)
             else:
                 result["source_quality_audit"] = {"status": "not_checked"}
             result["summary"] = {**result["counts"], "game_version": result["info"].get("game_version", ""),

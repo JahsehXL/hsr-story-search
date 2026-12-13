@@ -24,7 +24,10 @@ from .version_metadata import load_metadata, normalize_name
 
 
 SCHEMA_VERSION = 1
-IMPORTER_VERSION = 16
+IMPORTER_VERSION = 17
+VIDEO_CAPTIONS = Path(__file__).parent / "resources" / "video_captions.json"
+QTE_INTRO_SCRIPT = "Config/Level/Mission/1054703/Act/Act105470317.json"
+QTE_PANEL = "UI/Talk/Qte/QTEPanel_CS_Chap05_Act641.prefab"
 SCENE_CONTEXTS = Path(__file__).parent / "resources" / "scene_contexts.json"
 DIALOGUE_ORIGINS = Path(__file__).parent / "resources" / "dialogue_origins.json"
 MISSION_TRIGGER_PATTERN = "Config/Level/Mission/*/Mission_*.json"
@@ -107,6 +110,11 @@ VERIFIED_SCENE_ORDER = {
     "Story/Discussion/Mission/1032601/DS103260107.json::timeline-1032607": 103260104.5,
 }
 VERIFIED_BATTLE_OWNERS = {"20332072": "1036105", "20431070": "1040408"}
+# StageWin -> StageBgTalk -> BattlePlayVideo. Only import the reviewed video task.
+BATTLE_CAPTIONS = {
+    "Story/BattlePerformance/10307040/BattlePerform1030704001.json": ("1033807", 3760),
+    "Story/BattlePerformance/20431080/BattlePerform2043108002.json": ("1040408", 4390),
+}
 NARRATIVE_TYPES = {"开拓任务", "Gap", "同行任务"}
 SINGLE_SENTENCE_TASKS = {"PlayMultiVoiceTalk", "PerformanceTransition", "PlayScreenTransfer", "PerformanceEndBlackText"}
 TALK_LIST_TASKS = {"PlayAndWaitSimpleTalk", "PlaySimpleTalk", "PlayMissionTalk", "PlayAndWaitRogueSimpleTalk", "PlayRogueSimpleTalk"}
@@ -301,6 +309,7 @@ class DatasetBuilder:
         self.perf_plane_ids: dict[str, set[str]] = defaultdict(set)
         self.perf_actor_hashes: dict[str, set[str]] = {}
         self.video_captions: dict[str, str] = {}
+        self.caption_fallbacks = json.loads(VIDEO_CAPTIONS.read_text(encoding="utf-8"))
         self.verified_missions: dict[str, dict] = {}
         self.unresolved_sentences = 0
         self.chunk_count = 0
@@ -325,7 +334,10 @@ class DatasetBuilder:
             "missing_caption_path": 0,
             "missing_caption_file": 0,
             "missing_caption_text": 0,
+            "fallback_mismatch": 0,
+            "qte_unrecognized": 0,
         }
+        self.caption_issues: list[dict] = []
         self._seen_video_cues: set[tuple[str, int, str]] = set()
         self.mission_perf_sentences: dict[str, set[str]] = defaultdict(set)
         self.baseline_inputs: dict[tuple[str, str], str | None] = {}
@@ -1058,11 +1070,37 @@ class DatasetBuilder:
                 self.caption_stats["missing_caption_path"] += 1
             return []
         cap_path = (self.root / cap_rel).resolve()
-        if not cap_path.is_relative_to(self.root.resolve()) or not cap_path.is_file():
-            if count_stats:
-                self.caption_stats["missing_caption_file"] += 1
+        if not cap_path.is_relative_to(self.root.resolve()):
             return []
-        data = json.loads(cap_path.read_text(encoding="utf-8-sig"))
+        if cap_path.is_file():
+            data = json.loads(cap_path.read_text(encoding="utf-8-sig"))
+        else:
+            record = self.caption_fallbacks.get(cap_rel)
+            if record is None:
+                if count_stats:
+                    self.caption_stats["missing_caption_file"] += 1
+                return []
+            if not vid_str.isdecimal() or int(vid_str) not in record["video_ids"]:
+                reason = "video_id"
+            else:
+                texts = [self.resolve(h) for h in record["hashes"]]
+                digest = hashlib.sha256("\n".join(texts).encode()).hexdigest()
+                if not texts or not all(texts):
+                    reason = "missing_text"
+                elif digest != record["sha256"]:
+                    reason = "text_digest"
+                else:
+                    if count_stats:
+                        self.caption_stats["videos"] += 1
+                        self.caption_stats["lines"] += len(texts)
+                        key = "fallback_" + record["source"]
+                        self.caption_stats[key] = self.caption_stats.get(key, 0) + 1
+                    return list(enumerate(texts))
+            if count_stats:
+                self.caption_stats["fallback_mismatch"] += 1
+                self.caption_issues.append({"script": script, "sequence": sequence_index, "video_id": vid_str,
+                                            "path": cap_rel, "reason": reason})
+            return []
         cues: list[tuple[int, str]] = []
         for idx, entry in enumerate(data.get("CaptionList", ()) if isinstance(data, dict) else ()):
             if not isinstance(entry, dict):
@@ -1133,11 +1171,42 @@ class DatasetBuilder:
             return short_type, []
         return short_type, []
 
+    def _resolve_qte_intro(self, sequences: list[dict]) -> None:
+        # The keys rotate between game builds. Act105470318 separately plays the outro.
+        matches = []
+        for seq in sequences:
+            for task in seq.get("TaskList", []):
+                if task.get("$type") == "RPG.GameCore.PlayVideo" and self._caption_id(task) == "5613":
+                    return
+                if QTE_PANEL in task.values() and {5613, 5617, 5614} <= {
+                    value for value in task.values() if type(value) is int
+                }:
+                    matches.append(task)
+        if len(matches) == 1:
+            matches[0].update({"$type": "RPG.GameCore.PlayVideo", "VideoID": 5613})
+        else:
+            self.caption_stats["qte_unrecognized"] += 1
+            self.caption_issues.append({"script": QTE_INTRO_SCRIPT, "video_id": "5613",
+                                        "reason": "qte_unrecognized", "matches": len(matches)})
+
     def process_file(self, path: Path) -> None:
         script = path.relative_to(self.root).as_posix()
         parts = path.relative_to(self.root).parts
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         sequences = data.get("OnStartSequece", [])
+        if script == QTE_INTRO_SCRIPT:
+            self._resolve_qte_intro(sequences)
+        if script in BATTLE_CAPTIONS:
+            owner, video = BATTLE_CAPTIONS[script]
+            for si, seq in enumerate(sequences):
+                for ti, task in enumerate(seq.get("TaskList", [])):
+                    if task.get("$type") == "RPG.GameCore.BattlePlayVideo" and task.get("VideoID") == video:
+                        cues = self._extract_video_captions(task, script, si, count_stats=True)
+                        if cues and owner in self.missions:
+                            self.save_lines([line for i, text in cues if (line := self.make_caption_line(
+                                text, owner, script, si, ti * 10000 + i, "", video_id=str(video), cue_idx=i))])
+                        return
+            return
         sequence_waits = [
             [str(task.get("CustomString", {}).get("Value", "")) for task in sequence.get("TaskList", [])
              if str(task.get("$type", "")).endswith("WaitCustomString")]
@@ -1307,6 +1376,10 @@ class DatasetBuilder:
                         append_line(self.make_line(sentence_id, mission_id, script, sequence_index,
                                                    source_position + index, line_branch, "dialogue"), alt_label)
                 if task_type.endswith(("PlayVideo", "PlayTimeline")) and (vid_str := self._caption_id(task)):
+                    # The standalone ending replay repeats the complete ending of Act104367701.
+                    if (script == "Config/Level/Mission/1043677/Act/Act104367702.json" and vid_str == "4680"
+                            and ("Config/Level/Mission/1043677/Act/Act104367701.json", 0, vid_str) in self._seen_video_cues):
+                        continue
                     self.timeline_scripts[script] = mission_id
                     for cue_idx, cap_text in self._extract_video_captions(task, script, sequence_index, count_stats=True):
                         append_line(
@@ -1982,6 +2055,7 @@ class DatasetBuilder:
             "world_conflict_samples": self.world_audit_conflicts[:20],
             "timeline_recovery_tiers": dict(sorted(self.timeline_recovery_tiers.items())),
             "caption_stats": {**self.caption_stats, "imported_caption_lines": imported_captions},
+            "caption_issues": self.caption_issues,
         }
 
     def import_verified_scenes(self) -> None:
@@ -2030,6 +2104,7 @@ def source_root(source: Path | str) -> Path:
 
 def source_scripts(source: Path) -> list[Path]:
     scripts = {path for pattern in SCRIPT_PATTERNS for path in source.glob(pattern)}
+    scripts.update(source / rel for rel in BATTLE_CAPTIONS if (source / rel).is_file())
     scripts.update(path for stage in VERIFIED_BATTLE_OWNERS for path in
                    source.glob(f"Story/BattlePerformance/{stage}/BattlePerform*.json"))
     return sorted(path for path in scripts if not path.name.endswith((".layout.json", ".partial.json")))

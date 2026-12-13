@@ -63,6 +63,16 @@ if ($LASTEXITCODE -ne 0) { throw '请检查构建报告' }
 
 `build` 已执行原始数据预检、计算输入指纹并审计新库。提供基线时，报告还包含 `comparison`。只做预检可用 `inspect-source --source "$Source"`。新库已有全文索引，向量索引需另外构建。
 
+### 动画字幕缺失时的处理
+
+优先使用 `VideoConfig.json` 指向的原始字幕文件。文件缺失时，导入器按完整路径和 VideoID 查询 [字幕映射](../backend/resources/video_captions.json)，从当前中文文本表依次取回每条原文。全部存在且以换行拼接后的 UTF-8 内容通过 SHA-256 校验才补录。
+
+检查构建报告中 `source_quality_audit.caption_stats` 的回退数量和警告。原文件和映射都不存在时计入 `missing_caption_file`。有映射但视频编号不符、原文缺失或整段校验失败时计入 `fallback_mismatch`，整段跳过。4.7 互动演出 Act105470317 通过面板和三个视频编号识别，在脚本中无法唯一定位时报告 `qte_unrecognized`。两类警告都可在 `caption_issues` 中查到脚本和原因。若上游改文案，先重新核对整段，再更新映射。
+
+4.7 基线为 `2c8a218502ebfccaf6e01675b0bdf6948d723bbb`。标为 `srt` 的记录按本地简中轨时间码排列，保留原文中的性别变量、注音和双语换行。第五章 Act170 的第八句在文本表中排在末尾，需按视频移回第八位。标为 `textmap` 的六组没有原片，第三章 Act131、151、331、401、411 根据相邻旧版字幕与重演脚本交叉核对，保留 Act401 的新增注音。第五章 Act230 位于 Act210 和 Act240 之间，任务 1054210 的 G37 顺序为演出 11、12、99。以上六组仅恢复文本，拿到原片后应复核顺序。
+
+补录后按任务脚本核对首尾句、跨脚本排序和分支。战斗引用需从 StageWin 追到 StageBgTalk 和对应 BattlePlayVideo。第五章 Act111 与 Act115 分别出现在 `LimaoNewsPost.json` 的广告和动画宣传帖中，Act3040 属于短信视频 150421，SkinShow 1141501 为换装展示。这四组不插入任务。有简中原片的三组保留映射，缺原片且无任务触发的 Act115 只保留候选文本。具体核验材料保存在本地 `data/maintenance/2026-12-13-cg-audit`。
+
 ## 局部修复
 
 以下操作按问题选用。读取基线的命令需要已有快照。
