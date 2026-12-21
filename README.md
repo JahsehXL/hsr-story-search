@@ -1,6 +1,6 @@
 # 星轨档案 · StarRail Story Archive
 
-[在线检索](https://hsr.jahsehxx.dpdns.org/) · [本地运行](#本地运行) · [Docker 自托管](docs/build-guide.md#docker-自托管) · [数据维护](docs/data-maintenance.md)
+[在线检索](https://jahsehxx.dpdns.org/tools/hsr/) · [剧情目录](https://jahsehxx.dpdns.org/tools/hsr/browse/) · [MCP 接入](https://jahsehxx.dpdns.org/tools/hsr/mcp-guide) · [本地运行](#本地运行) · [Docker 自托管](docs/build-guide.md#docker-自托管) · [数据维护](docs/data-maintenance.md)
 
 检索《崩坏：星穹铁道》的中文剧情和台词。点击结果可跳到原句，查看前后对白、切换玩家选项，或分享当前分支。
 
@@ -18,6 +18,7 @@
 - **筛选**　角色条件匹配整个片段，命中台词可能由同场其他人说出。搜索完整任务名可从「同名任务直达」进入。
 - **版本**　按任务首次开放或场景组首次出现的版本筛选。后续追加的单句可能更晚，缺少依据的条目显示「待核实」。
 - **收藏与分享**　收藏保存在当前浏览器。分享链接包含快照和台词定位信息，接收方需要能访问对应快照。
+- **目录与 AI 接入**　在线版提供按世界、版本、任务类型和角色生成的[剧情目录](https://jahsehxx.dpdns.org/tools/hsr/browse/)与自动同步的网站地图；同时开放免密钥只读 [AI 检索接口](https://jahsehxx.dpdns.org/tools/hsr/llms.txt)与 [MCP 服务](https://jahsehxx.dpdns.org/tools/hsr/mcp-guide)。
 
 ## 本地运行
 
@@ -40,8 +41,8 @@ npm --prefix frontend run build
 
 | 数据来源 | 操作 |
 | --- | --- |
-| [预处理数据包](https://github.com/JahsehXL/hsr-story-search/releases) | 在「预处理数据包」安装 `hsr-data-*.zip`。剧情版本和预计算索引以对应发布说明为准 |
 | [社区原始数据](https://github.com/DimbreathBot/TurnBasedGameData) | 导入包含 `Config`、`ExcelOutput`、`Story`、`TextMap` 的目录或 ZIP，也可以从社区仓库拉取 |
+| 已有数据包 | 如已有通过本工具导出的 `hsr-data-*.zip`，可在「预处理数据包」中直接安装恢复 |
 
 原始数据导入时，如果已配置嵌入模型和密钥，程序会自动发送剧情片段并计算缺失向量，可能产生费用。只用关键词搜索时可先留空密钥。
 
@@ -53,6 +54,7 @@ Windows 便携版已停止主动维护。离线使用可按[构建指南](docs/b
 | --- | --- | --- |
 | 剧情导入、任务排序 | `backend/data.py`、`backend/mission_order.py` | `tests/test_data.py`、`tests/test_data_tools.py` |
 | 检索与随机剧情 | `backend/search.py`、`backend/app.py` | `tests/test_public_search.py`、`tests/test_random.py` |
+| 剧情目录、AI 接口与 MCP | `backend/public_ai.py`、`backend/public_index.py`、`backend/public_mcp.py` | `tests/test_ai_friendly.py`、`tests/test_public_index.py`、`tests/test_public_mcp.py` |
 | 快照、候选发布和索引 | `backend/runtime.py` | `tests/test_runtime.py`、`tests/test_candidates.py`、`tests/test_portability.py` |
 | 阅读器、分支和分享 | `frontend/src/Reader.tsx`、`frontend/src/story.ts` | `frontend/tests/story.test.ts`、`frontend/tests/route.test.ts` |
 
