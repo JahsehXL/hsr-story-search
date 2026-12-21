@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import posixpath
 import re
@@ -20,8 +21,8 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -29,6 +30,16 @@ from starlette.concurrency import run_in_threadpool
 from .cloudflare_access import AccessDenied, AccessVerifier
 from .embeddings import EmbeddingError, embed
 from .feedback import FeedbackFullError, FeedbackRateLimitError, MAX_ATTACHMENT_BYTES
+from .public_ai import (
+    build_mission_context,
+    build_public_openapi,
+    prefers_markdown,
+    render_context_markdown,
+    render_llms_txt,
+    render_mission_html,
+    render_robots_txt,
+    render_search_markdown,
+)
 from .runtime import Runtime, SnapshotChangedError, db_connect
 from .settings import atomic_json
 
@@ -200,6 +211,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     app.state.runtime = runtime
     app.state.search_slots = threading.BoundedSemaphore(8)
     search_pages = SearchPages()
+    public_openapi_cache: dict | None = None
 
     def limited(bucket: str, maximum: int):
         with rate_lock:
@@ -208,12 +220,31 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             while queue and queue[0] < timestamp - 60:
                 queue.popleft()
             if len(queue) >= maximum:
-                raise HTTPException(429, "请求过于频繁，请稍后重试")
+                retry_after = max(1, math.ceil(60 - (timestamp - queue[0])))
+                raise HTTPException(429, "请求过于频繁，请稍后重试", headers={"Retry-After": str(retry_after)})
             queue.append(timestamp)
             if len(rates) > 5000:
                 for key in list(rates):
                     if not rates[key] or rates[key][-1] < timestamp - 60:
                         rates.pop(key, None)
+
+    def mission_read_limit() -> int:
+        return max(runtime.settings.value["limits"]["search_per_minute"] * 2, 10)
+
+    def has_request_credentials(request: Request) -> bool:
+        return bool(
+            request.cookies.get("hsr_session")
+            or request.headers.get("X-Embedding-Key")
+            or getattr(request.state, "cf_identity", None)
+        )
+
+    def set_public_cache(request: Request, response: Response, max_age: int, *, vary_accept: bool = False):
+        if vary_accept:
+            response.headers["Vary"] = "Accept"
+        if public_readonly and not has_request_credentials(request):
+            response.headers["Cache-Control"] = f"public, max-age={max_age}"
+        else:
+            response.headers["Cache-Control"] = "no-store"
 
     def session(request: Request) -> dict | None:
         identity = getattr(request.state, "cf_identity", None)
@@ -278,14 +309,18 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                     return JSONResponse({"detail": "请通过写作后台的 Cloudflare Access 认证"}, status_code=403, headers={"Cache-Control": "no-store"})
             elif resource_path.startswith("/assets/admin-") and not (session(request) or {}).get("admin"):
                 return JSONResponse({"detail": "此资源需要管理员认证"}, status_code=403, headers={"Cache-Control": "no-store"})
+        if mode == "local" and (
+            request.url.path.startswith("/api/")
+            or request.url.path == "/llms.txt"
+            or request.url.path.startswith("/m/")
+        ):
+            try:
+                host = urlsplit("http://" + request.headers.get("host", "")).hostname
+            except ValueError:
+                host = None
+            if host not in {"127.0.0.1", "localhost", "::1"}:
+                return JSONResponse({"detail": "本地模式仅允许回环地址访问"}, status_code=403)
         if request.url.path.startswith("/api/"):
-            if mode == "local":
-                try:
-                    host = urlsplit("http://" + request.headers.get("host", "")).hostname
-                except ValueError:
-                    host = None
-                if host not in {"127.0.0.1", "localhost", "::1"}:
-                    return JSONResponse({"detail": "本地模式仅允许回环地址访问"}, status_code=403)
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
                 return JSONResponse({"detail": "拒绝跨站请求"}, status_code=403)
@@ -293,13 +328,13 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                 return JSONResponse({"detail": "拒绝跨站请求"}, status_code=403)
             route = request.url.path
             public_routes = {"/api/v1/status", "/api/v1/health", "/api/v1/auth/login", "/api/v1/auth/bootstrap", "/api/v1/auth/logout"}
-            public_query = public_readonly and (route in {"/api/v1/catalog", "/api/v1/characters", "/api/v1/search", "/api/v1/random", "/api/v1/feedback", "/api/v1/announcement"} or route.startswith("/api/v1/missions/"))
+            public_query = public_readonly and (route in {"/api/v1/catalog", "/api/v1/characters", "/api/v1/search", "/api/v1/random", "/api/v1/feedback", "/api/v1/announcement", "/api/v1/openapi.json"} or route.startswith("/api/v1/missions/"))
             if route not in public_routes and not public_query:
                 current_session = session(request)
                 if not current_session:
-                    return JSONResponse({"detail": "请先输入访问码，或重新从本地启动器打开"}, status_code=401)
+                    return JSONResponse({"detail": "请先输入访问码，或重新从本地启动器打开"}, status_code=401, headers={"Cache-Control": "no-store"})
                 if route.startswith("/api/v1/admin/") and not current_session["admin"]:
-                    return JSONResponse({"detail": "此操作需要管理员登录"}, status_code=403)
+                    return JSONResponse({"detail": "此操作需要管理员登录"}, status_code=403, headers={"Cache-Control": "no-store"})
             if route == "/api/v1/admin/upload":
                 maximum = 4 * 1024**3 + 1024**2
             elif route == "/api/v1/feedback" or route.startswith("/api/v1/admin/upload/"):
@@ -334,8 +369,16 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
+        credentialed = has_request_credentials(request)
         if request.url.path.startswith("/api/"):
+            if not public_readonly or credentialed or response.status_code != 200 or "cache-control" not in response.headers:
+                response.headers["Cache-Control"] = "no-store"
+        elif (request.url.path == "/llms.txt" or request.url.path.startswith("/m/")) and (
+            not public_readonly or credentialed or response.status_code != 200
+        ):
             response.headers["Cache-Control"] = "no-store"
+        elif request.url.path in {"/", "/index.html"} and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.exception_handler(FeedbackRateLimitError)
@@ -354,11 +397,40 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     async def embedding_error(request, exc):
         return JSONResponse({"detail": str(exc)[:800]}, status_code=502)
 
-    @app.get("/api/v1/health")
+    @app.get("/api/v1/health", summary="健康检查")
     def health():
         return {"ok": True, "version": VERSION}
 
-    @app.get("/api/v1/status")
+    @app.get("/api/v1/openapi.json", summary="公开只读 OpenAPI 文档")
+    def public_openapi(request: Request, response: Response, user=Depends(reader)):
+        nonlocal public_openapi_cache
+        if public_openapi_cache is None:
+            public_openapi_cache = build_public_openapi(app, version=VERSION)
+        set_public_cache(request, response, 300)
+        return public_openapi_cache
+
+    @app.get("/robots.txt", include_in_schema=False)
+    def robots_txt(request: Request):
+        body = render_robots_txt(public_readonly=public_readonly, prefix=cookie_path)
+        headers = {"Cache-Control": "public, max-age=300"} if public_readonly else {"Cache-Control": "no-store"}
+        return PlainTextResponse(body, headers=headers)
+
+    @app.get("/llms.txt", include_in_schema=False)
+    def llms_txt(request: Request, user=Depends(reader)):
+        emb = runtime.embedding_status()
+        body = render_llms_txt(
+            prefix=cookie_path,
+            version=VERSION,
+            search_per_minute=runtime.settings.value["limits"]["search_per_minute"],
+            mission_per_minute=mission_read_limit(),
+            embedding_model=emb.get("index_model") or emb.get("model") or "BAAI/bge-m3",
+            embedding_dimension=int(emb.get("dimension") or 0),
+        )
+        res = PlainTextResponse(body, media_type="text/plain; charset=utf-8")
+        set_public_cache(request, res, 300)
+        return res
+
+    @app.get("/api/v1/status", summary="站点与索引状态")
     def status(request: Request):
         value = session(request)
         if not value and not public_readonly:
@@ -394,24 +466,25 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         response.delete_cookie("hsr_session", path=cookie_path)
         return {"ok": True}
 
-    @app.get("/api/v1/catalog")
-    def catalog(user=Depends(reader)):
+    @app.get("/api/v1/catalog", summary="获取筛选目录（世界、版本、任务类型、热门角色）")
+    def catalog(request: Request, response: Response, user=Depends(reader)):
         path, _ = runtime.active_path()
         if not path:
             return {"worlds": [], "versions": [], "types": [], "characters": [], "total_characters": 0}
         from .data import get_catalog
+        set_public_cache(request, response, 300)
         return get_catalog(path, full=False)
 
-    @app.get("/api/v1/characters")
-    def characters(q: str = "", limit: int = 50, user=Depends(reader)):
+    @app.get("/api/v1/characters", summary="按名称或外号搜索角色")
+    def characters(request: Request, response: Response, q: str = "", limit: int = 50, user=Depends(reader)):
         path, _ = runtime.active_path()
         if not path:
             return {"characters": []}
         from .data import search_characters
+        set_public_cache(request, response, 300)
         return {"characters": search_characters(path, q, limit=limit)}
 
-    @app.post("/api/v1/search")
-    def search(payload: SearchRequest, request: Request, user=Depends(reader)):
+    def execute_search(payload: SearchRequest, request: Request, user: dict) -> dict:
         limited("search:" + user["id"], runtime.settings.value["limits"]["search_per_minute"])
         start = time.monotonic()
         if not app.state.search_slots.acquire(timeout=5.0):
@@ -529,7 +602,68 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         finally:
             app.state.search_slots.release()
 
-    @app.post("/api/v1/random")
+    @app.get("/api/v1/search", summary="关键词或容错检索剧情（GET）")
+    def search_get(
+        request: Request,
+        response: Response,
+        q: str = Query(default="", max_length=1000, description="搜索关键词、台词、任务名或角色外号"),
+        query: str = Query(default="", max_length=1000, description="q 的别名"),
+        mode: Literal["text", "fuzzy", "hybrid"] = Query(default="text", description="检索模式，免密钥推荐 text 或 fuzzy"),
+        world: str | None = Query(default=None, max_length=200),
+        version: str | None = Query(default=None, max_length=40),
+        type: str | None = Query(default=None, max_length=40),
+        character: str | None = Query(default=None, max_length=200),
+        mission_id: str | None = Query(default=None, max_length=100),
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=1000),
+        snapshot: str | None = Query(default=None, pattern=r"^[a-f0-9]{24}$"),
+        format: Literal["json", "markdown"] | None = Query(default=None, description="输出格式：json 或 markdown"),
+        user=Depends(reader),
+    ):
+        text_query = q or query
+        filters = {
+            key: value
+            for key, value in (
+                ("world", world),
+                ("version", version),
+                ("type", type),
+                ("character", character),
+                ("mission_id", mission_id),
+            )
+            if value
+        }
+        payload = SearchRequest(
+            query=text_query,
+            filters=filters,
+            mode=mode,
+            limit=limit,
+            offset=offset,
+            snapshot=snapshot,
+        )
+        result = execute_search(payload, request, user)
+        want_markdown = prefers_markdown(request.headers.get("accept"), format)
+        if want_markdown:
+            out: Response = PlainTextResponse(
+                render_search_markdown(result, query=text_query.strip(), prefix=cookie_path),
+                media_type="text/markdown; charset=utf-8",
+            )
+            if mode != "hybrid" and not result.get("notice"):
+                set_public_cache(request, out, 3600 if snapshot else 120, vary_accept=True)
+            else:
+                out.headers["Vary"] = "Accept"
+                out.headers["Cache-Control"] = "no-store"
+            return out
+        if mode != "hybrid" and not result.get("notice"):
+            set_public_cache(request, response, 3600 if snapshot else 120, vary_accept=True)
+        else:
+            response.headers["Vary"] = "Accept"
+        return result
+
+    @app.post("/api/v1/search", summary="关键词、容错或混合语义检索剧情（POST）")
+    def search(payload: SearchRequest, request: Request, user=Depends(reader)):
+        return execute_search(payload, request, user)
+
+    @app.post("/api/v1/random", summary="随机抽取一条剧情对白")
     def random_story(payload: RandomRequest, user=Depends(reader)):
         limited("search:" + user["id"], runtime.settings.value["limits"]["search_per_minute"])
         start = time.monotonic()
@@ -550,9 +684,114 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         finally:
             app.state.search_slots.release()
 
-    @app.get("/api/v1/missions/{identifier}")
-    def mission(identifier: str, line_id: str | None = None, script: str | None = None, snapshot: str | None = None, offset: int = 0, limit: int = 1000, user=Depends(reader)):
-        path, snapshot = runtime.active_path(snapshot)
+    def load_mission_context(
+        identifier: str,
+        *,
+        line_id: str | None,
+        script: str | None,
+        snapshot: str | None,
+        before: int,
+        after: int,
+        user: dict,
+        query: str | None = None,
+        view: str = "search",
+    ) -> dict:
+        limited("mission:" + user["id"], mission_read_limit())
+        path, resolved_snapshot = runtime.active_path(snapshot)
+        if not path:
+            raise ValueError("请先导入剧情数据")
+        from .data import get_mission
+        fetch_limit = min(1000, max(before * 3 + 3, (after + 2) * 2, 120))
+        try:
+            raw = get_mission(
+                path,
+                identifier,
+                line_id=line_id,
+                script=script,
+                offset=0,
+                limit=fetch_limit,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, "此数据快照中没有找到该任务") from exc
+        return build_mission_context(
+            raw,
+            snapshot=resolved_snapshot,
+            prefix=cookie_path,
+            before=before,
+            after=after,
+            requested_script=script,
+            query=query,
+            view=view,
+        )
+
+    @app.get("/api/v1/missions/{identifier}/context", summary="获取目标台词前后的紧凑剧情上下文")
+    def mission_context(
+        identifier: str,
+        request: Request,
+        response: Response,
+        line_id: str | None = Query(default=None, max_length=200),
+        script: str | None = Query(default=None, max_length=400),
+        snapshot: str | None = Query(default=None, pattern=r"^[a-f0-9]{24}$"),
+        before: int = Query(default=15, ge=0, le=60),
+        after: int = Query(default=15, ge=0, le=60),
+        format: Literal["json", "markdown"] | None = Query(default=None, description="输出格式：json 或 markdown"),
+        user=Depends(reader),
+    ):
+        context = load_mission_context(
+            identifier,
+            line_id=line_id,
+            script=script,
+            snapshot=snapshot,
+            before=before,
+            after=after,
+            user=user,
+        )
+        max_age = 3600 if snapshot else 120
+        if prefers_markdown(request.headers.get("accept"), format):
+            out = PlainTextResponse(render_context_markdown(context), media_type="text/markdown; charset=utf-8")
+            set_public_cache(request, out, max_age, vary_accept=True)
+            return out
+        set_public_cache(request, response, max_age, vary_accept=True)
+        return context
+
+    @app.get("/m/{identifier}", summary="轻量可读剧情预览页（支持 HTML 与 Markdown）")
+    def mission_preview_page(
+        identifier: str,
+        request: Request,
+        line: str | None = Query(default=None, max_length=200),
+        line_id: str | None = Query(default=None, max_length=200),
+        script: str | None = Query(default=None, max_length=400),
+        snapshot: str | None = Query(default=None, pattern=r"^[a-f0-9]{24}$"),
+        q: str | None = Query(default=None, max_length=1000),
+        view: Literal["search", "random"] = Query(default="search"),
+        before: int = Query(default=15, ge=0, le=60),
+        after: int = Query(default=15, ge=0, le=60),
+        format: Literal["html", "markdown"] | None = Query(default=None),
+        user=Depends(reader),
+    ):
+        context = load_mission_context(
+            identifier,
+            line_id=line or line_id,
+            script=script,
+            snapshot=snapshot,
+            before=before,
+            after=after,
+            user=user,
+            query=q,
+            view=view,
+        )
+        max_age = 3600 if snapshot else 120
+        if prefers_markdown(request.headers.get("accept"), format):
+            out: Response = PlainTextResponse(render_context_markdown(context), media_type="text/markdown; charset=utf-8")
+        else:
+            out = HTMLResponse(render_mission_html(context, public_readonly=public_readonly, prefix=cookie_path))
+        set_public_cache(request, out, max_age, vary_accept=True)
+        return out
+
+    @app.get("/api/v1/missions/{identifier}", summary="获取任务完整原始台词与分支图")
+    def mission(identifier: str, request: Request, response: Response, line_id: str | None = None, script: str | None = None, snapshot: str | None = None, offset: int = 0, limit: int = 1000, user=Depends(reader)):
+        limited("mission:" + user["id"], mission_read_limit())
+        path, resolved_snapshot = runtime.active_path(snapshot)
         if not path:
             raise ValueError("请先导入剧情数据")
         from .data import get_mission
@@ -560,7 +799,8 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             result = get_mission(path, identifier, line_id=line_id, script=script, offset=max(0, offset), limit=max(1, min(limit, 1000)))
         except KeyError as exc:
             raise HTTPException(404, "此数据快照中没有找到该任务") from exc
-        result["snapshot"] = snapshot
+        result["snapshot"] = resolved_snapshot
+        set_public_cache(request, response, 3600 if snapshot else 120)
         return result
 
     @app.post("/api/v1/feedback")
@@ -634,7 +874,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         path, mime_type, filename = runtime.feedback.get_attachment(feedback_id, attachment_id)
         return FileResponse(path, media_type=mime_type, filename=filename, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
-    @app.get("/api/v1/announcement")
+    @app.get("/api/v1/announcement", summary="获取站点公告与更新日志")
     def get_announcement(user=Depends(reader)):
         return runtime.announcement.get()
 

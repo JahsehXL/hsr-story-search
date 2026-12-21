@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMissionHash, buildSearchHash, hasActiveFilters, parseRoute } from '../src/route.ts';
+import { buildMissionHash, buildSearchHash, buildShareUrl, hasActiveFilters, parseRoute } from '../src/route.ts';
 
 test('parseRoute and buildSearchHash round-trip query, filters, and mode', () => {
   const empty = { query: '', filters: { world: '', version: '', type: '', character: '' }, mode: 'text' as const };
@@ -45,4 +45,27 @@ test('parseRoute and buildSearchHash round-trip query, filters, and mode', () =>
   assert.equal(buildSearchHash({ query: parsedMission.query, filters: parsedMission.filters, mode: parsedMission.mode }), fullHash);
 
   assert.equal(parseRoute('#/search?mode=invalid&q=hi').mode, 'text');
+});
+
+test('buildShareUrl generates server-readable mission links under root and subpaths', () => {
+  const rootUrl = buildShareUrl('https://hsr.example/', {
+    mission_id: '2011101',
+    line_id: 'abc123',
+    script: 'Act1.json',
+    snapshot: '505ddbc5151e4fdb8a634822',
+  }, { query: '生命因何而沉睡' });
+  assert.equal(
+    rootUrl,
+    'https://hsr.example/m/2011101?line=abc123&script=Act1.json&snapshot=505ddbc5151e4fdb8a634822&q=%E7%94%9F%E5%91%BD%E5%9B%A0%E4%BD%95%E8%80%8C%E6%B2%89%E7%9D%A1',
+  );
+
+  const subUrl = buildShareUrl('https://site.example/tools/hsr/', {
+    mission_id: '2011101',
+    line_id: 'abc123',
+    snapshot: '505ddbc5151e4fdb8a634822',
+  }, { query: 'ignored', view: 'random' });
+  assert.equal(
+    subUrl,
+    'https://site.example/tools/hsr/m/2011101?line=abc123&snapshot=505ddbc5151e4fdb8a634822&view=random',
+  );
 });

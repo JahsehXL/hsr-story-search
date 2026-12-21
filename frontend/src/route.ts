@@ -77,3 +77,21 @@ export function buildMissionHash(
   if (selection.snapshot) params.set('snapshot', selection.snapshot);
   return `#/${view}?${params.toString()}`;
 }
+
+export function buildShareUrl(
+  baseUri: string,
+  selection: { mission_id: string; line_id?: string; script?: string; snapshot?: string },
+  options: { query?: string; view?: 'search' | 'random' } = {},
+): string {
+  const view = options.view === 'random' ? 'random' : 'search';
+  const url = new URL(`m/${encodeURIComponent(selection.mission_id)}`, baseUri);
+  if (selection.line_id) url.searchParams.set('line', selection.line_id);
+  if (selection.script) url.searchParams.set('script', selection.script);
+  if (selection.snapshot) url.searchParams.set('snapshot', selection.snapshot);
+  if (view === 'random') {
+    url.searchParams.set('view', 'random');
+  } else if (options.query?.trim()) {
+    url.searchParams.set('q', options.query.trim());
+  }
+  return url.toString();
+}

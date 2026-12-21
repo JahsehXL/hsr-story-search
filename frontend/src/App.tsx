@@ -12,7 +12,7 @@ import {
   shouldAutoShowAnnouncement, snoozeAnnouncementState,
 } from './announcement';
 import type { AnnouncementData, AnnouncementState } from './announcement';
-import { buildMissionHash, buildSearchHash, hasActiveFilters, parseRoute } from './route';
+import { buildMissionHash, buildSearchHash, buildShareUrl, hasActiveFilters, parseRoute } from './route';
 import { loadRandomHistory, rememberRandomLine, restoredRandomResponse, restoredRandomResult, saveRandomHistory } from './random';
 import type { Bookmark, Catalog, DialogueLine, FeedbackContext, Filters, MatchedMission, MissionResponse, Result, SearchMode, SearchResponse, Status } from './types';
 
@@ -849,14 +849,16 @@ export default function App() {
     if (!selected) return;
     const isRandomAnchor = selected.match_type === 'random'
       && (!line || line.id === (detail?.anchor_line_id || selected.line_id));
-    const active = activeSearch.current;
-    const hash = buildMissionHash({
-      query: readerQuery, filters: isRandomAnchor ? active.filters : emptyFilters, mode: isRandomAnchor ? active.mode : 'text',
+    const url = buildShareUrl(document.baseURI, {
+      mission_id: selected.mission_id,
+      line_id: isRandomAnchor ? selected.line_id : line?.id || selected.line_id,
+      script: isRandomAnchor ? selected.script : line?.script || selected.script,
+      snapshot: detail?.snapshot || readerSnapshot,
     }, {
-      mission_id: selected.mission_id, line_id: isRandomAnchor ? selected.line_id : line?.id || selected.line_id,
-      script: isRandomAnchor ? selected.script : line?.script || selected.script, snapshot: detail?.snapshot || readerSnapshot,
-    }, isRandomAnchor ? 'random' : 'search');
-    void copy(`${location.origin}${location.pathname}${hash}`);
+      query: isRandomAnchor ? '' : readerQuery,
+      view: isRandomAnchor ? 'random' : 'search',
+    });
+    void copy(url);
   }
   const bookmarkKey = selected ? `${selected.mission_id}:${selected.line_id}:${selected.script}` : '';
   const bookmarked = bookmarks.some(b => b.key === bookmarkKey);

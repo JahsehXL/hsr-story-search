@@ -23,7 +23,7 @@ DEFAULTS = {
         "timeout": 60,
     },
     "updates": {"repository": "DimbreathBot/TurnBasedGameData", "manifest_url": "", "github_mirror": ""},
-    "limits": {"search_per_minute": 30, "daily_api_calls": 0},
+    "limits": {"search_per_minute": 60, "daily_api_calls": 0},
 }
 
 
