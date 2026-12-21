@@ -134,3 +134,32 @@ def test_mcp_quota_and_no_query_storage(public, tmp_path):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT status FROM calls ORDER BY id DESC LIMIT 1").fetchone()[0] == "limited"
     assert b"private_test_query" not in path.read_bytes()
+
+
+def test_mcp_world_aliases_inline_context_tool_errors_and_client_labels(public):
+    from backend.public_mcp import client_label, resolve_mission_type, resolve_world
+
+    assert client_label("claude-ai", "1.0.0") == "Claude 网页/App 1.0.0"
+    assert client_label("Claude Desktop", "0.9.1") == "Claude Desktop 0.9.1"
+    assert client_label("openai-mcp") == "ChatGPT"
+    assert client_label("deepseek-agent") == "DeepSeek"
+    worlds = ["雅利洛-Ⅵ", "仙舟「罗浮」", "空间站「黑塔」", "匹诺康尼"]
+    assert resolve_world("雅利洛-VI", worlds) == "雅利洛-Ⅵ"
+    assert resolve_world("贝洛伯格", worlds) == "雅利洛-Ⅵ"
+    assert resolve_world("罗浮", worlds) == "仙舟「罗浮」"
+    assert resolve_world("黑塔空间站", worlds) == "空间站「黑塔」"
+    assert resolve_mission_type("开拓续闻", ["开拓任务", "Gap"]) == "Gap"
+
+    init(public)
+    with_ctx = call(public, "search_story", query="生命因何而沉睡", context=1, limit=2)
+    assert [x["id"] for x in with_ctx["results"][0]["context"]] == ["l2", "l3", "l4"]
+    assert "???" not in call(public, "get_catalog")["characters"]
+
+    bad_world = rpc(public, "tools/call", {"name": "search_story", "arguments": {"query": "流萤", "world": "不存在世界"}}).json()["result"]
+    assert bad_world["isError"] and "可选世界" in bad_world["content"][0]["text"]
+
+    bad_mission = rpc(public, "tools/call", {"name": "get_mission", "arguments": {"mission_id": "中文任务名"}}).json()["result"]
+    assert bad_mission["isError"] and "search_story" in bad_mission["content"][0]["text"]
+
+    bad_line = rpc(public, "tools/call", {"name": "get_context", "arguments": {"mission_id": "100", "line_id": "missing"}}).json()["result"]
+    assert bad_line["isError"] and "line_id" in bad_line["content"][0]["text"]
