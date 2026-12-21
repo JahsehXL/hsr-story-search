@@ -19,7 +19,7 @@ from collections import OrderedDict, defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
@@ -32,6 +32,7 @@ from .embeddings import EmbeddingError, embed
 from .feedback import FeedbackFullError, FeedbackRateLimitError, MAX_ATTACHMENT_BYTES
 from .public_ai import (
     build_mission_context,
+    linked_search_result,
     build_public_openapi,
     prefers_markdown,
     render_context_markdown,
@@ -39,6 +40,7 @@ from .public_ai import (
     render_mission_html,
     render_robots_txt,
     render_search_markdown,
+    render_search_html,
 )
 from .runtime import Runtime, SnapshotChangedError, db_connect
 from .settings import atomic_json
@@ -181,6 +183,10 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     cookie_path = os.environ.get("HSR_PUBLIC_PREFIX", "/")
     if not cookie_path.startswith("/") or not cookie_path.endswith("/"):
         raise ValueError("HSR_PUBLIC_PREFIX 必须以 / 开始和结束")
+    origin = os.environ.get("HSR_PUBLIC_ORIGIN", "").rstrip("/") if mode == "server" else ""
+    if origin and not re.fullmatch(r"https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
+        raise ValueError("HSR_PUBLIC_ORIGIN 必须是 http(s) 源地址，不含路径")
+    public_prefix = origin + cookie_path
     admin_code = os.environ.get("HSR_ADMIN_CODE", "")
     access_code = os.environ.get("HSR_ACCESS_CODE", "")
     admin_auth = os.environ.get("HSR_ADMIN_AUTH", "code") if mode == "server" else "local"
@@ -202,10 +208,18 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     access_hash = code_hash(access_code) if access_code else None
     bootstrap_hash = hashlib.sha256(bootstrap_token.encode()).digest() if bootstrap_token else None
 
+    mcp_http = None
+
     @asynccontextmanager
     async def lifespan(app):
-        yield
-        runtime.close()
+        try:
+            if mcp_http is None:
+                yield
+            else:
+                async with mcp_http.router.lifespan_context(mcp_http):
+                    yield
+        finally:
+            runtime.close()
 
     app = FastAPI(title="星轨剧情检索", version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runtime = runtime
@@ -324,7 +338,15 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
                 return JSONResponse({"detail": "拒绝跨站请求"}, status_code=403)
-            if request.headers.get("sec-fetch-site") == "cross-site":
+            # Allow following a public link from a chat, never cross-origin fetches or writes.
+            public_navigation = (
+                public_readonly and request.method == "GET" and not has_request_credentials(request)
+                and request.headers.get("sec-fetch-mode") == "navigate"
+                and request.headers.get("sec-fetch-dest") == "document"
+                and (request.url.path in {"/api/v1/openapi.json", "/api/v1/search"}
+                     or re.fullmatch(r"/api/v1/missions/[^/]+/context", request.url.path))
+            )
+            if request.headers.get("sec-fetch-site") == "cross-site" and not public_navigation:
                 return JSONResponse({"detail": "拒绝跨站请求"}, status_code=403)
             route = request.url.path
             public_routes = {"/api/v1/status", "/api/v1/health", "/api/v1/auth/login", "/api/v1/auth/bootstrap", "/api/v1/auth/logout"}
@@ -369,8 +391,15 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
+        if public_readonly and request.url.path in {"/", "/index.html", "/llms.txt", "/api/v1/search"}:
+            response.headers["Link"] = (
+                f'<{public_prefix}llms.txt>; rel="help"; type="text/plain", '
+                f'<{public_prefix}api/v1/openapi.json>; rel="service-desc"; type="application/json"'
+            )
         credentialed = has_request_credentials(request)
-        if request.url.path.startswith("/api/"):
+        if request.url.path == "/mcp":
+            response.headers["Cache-Control"] = "no-store"
+        elif request.url.path.startswith("/api/"):
             if not public_readonly or credentialed or response.status_code != 200 or "cache-control" not in response.headers:
                 response.headers["Cache-Control"] = "no-store"
         elif (request.url.path == "/llms.txt" or request.url.path.startswith("/m/")) and (
@@ -405,13 +434,15 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     def public_openapi(request: Request, response: Response, user=Depends(reader)):
         nonlocal public_openapi_cache
         if public_openapi_cache is None:
-            public_openapi_cache = build_public_openapi(app, version=VERSION)
+            public_openapi_cache = build_public_openapi(app, version=VERSION, prefix=public_prefix)
         set_public_cache(request, response, 300)
         return public_openapi_cache
 
     @app.get("/robots.txt", include_in_schema=False)
     def robots_txt(request: Request):
         body = render_robots_txt(public_readonly=public_readonly, prefix=cookie_path)
+        if public_readonly and origin:
+            body += f"Sitemap: {public_prefix}sitemap.xml\n"
         headers = {"Cache-Control": "public, max-age=300"} if public_readonly else {"Cache-Control": "no-store"}
         return PlainTextResponse(body, headers=headers)
 
@@ -419,13 +450,17 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     def llms_txt(request: Request, user=Depends(reader)):
         emb = runtime.embedding_status()
         body = render_llms_txt(
-            prefix=cookie_path,
+            prefix=public_prefix,
             version=VERSION,
             search_per_minute=runtime.settings.value["limits"]["search_per_minute"],
             mission_per_minute=mission_read_limit(),
             embedding_model=emb.get("index_model") or emb.get("model") or "BAAI/bge-m3",
             embedding_dimension=int(emb.get("dimension") or 0),
         )
+        if mcp_http is not None:
+            body += (f"\n## 剧情目录与 MCP\n\n[分类浏览]({public_prefix}browse/) · [接入指南]({public_prefix}mcp-guide)\n"
+                     f"只读 MCP 端点 {public_prefix}mcp ，Streamable HTTP，无需密钥。可用 search_story、get_context、"
+                     "get_mission、search_character、get_catalog、get_random_dialogue。\n")
         res = PlainTextResponse(body, media_type="text/plain; charset=utf-8")
         set_public_cache(request, res, 300)
         return res
@@ -617,10 +652,11 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0, le=1000),
         snapshot: str | None = Query(default=None, pattern=r"^[a-f0-9]{24}$"),
-        format: Literal["json", "markdown"] | None = Query(default=None, description="输出格式：json 或 markdown"),
+        format: Literal["json", "markdown", "html"] | None = Query(default=None, description="输出格式：json、markdown 或 html"),
+        context: int = Query(default=0, ge=0, le=10, description="首条命中前后各附几句，0 表示不展开。建议 2"),
         user=Depends(reader),
     ):
-        text_query = q or query
+        text_query = q.strip() or query.strip()
         filters = {
             key: value
             for key, value in (
@@ -640,13 +676,33 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             offset=offset,
             snapshot=snapshot,
         )
-        result = execute_search(payload, request, user)
         want_markdown = prefers_markdown(request.headers.get("accept"), format)
-        if want_markdown:
-            out: Response = PlainTextResponse(
-                render_search_markdown(result, query=text_query.strip(), prefix=cookie_path),
-                media_type="text/markdown; charset=utf-8",
-            )
+        result = linked_search_result(execute_search(payload, request, user), public_prefix, want_markdown)
+        next_offset = offset + len(result["results"])
+        if next_offset < result["total"] and next_offset <= 1000:
+            params = {"q": text_query, "mode": mode, **filters, "limit": limit, "offset": next_offset,
+                      "snapshot": result["snapshot"], "format": format or ("markdown" if want_markdown else "json")}
+            if context:
+                params["context"] = context
+            result["next_url"] = public_prefix + "api/v1/search?" + urlencode(params)
+        if context and result["results"]:
+            first = result["results"][0]
+            if first.get("line_id"):
+                window = load_mission_context(
+                    first["mission_id"], line_id=first["line_id"], script=None,
+                    snapshot=result["snapshot"], before=context, after=context, user=user,
+                )
+                if not window["anchor_missing"]:
+                    first["context"] = window["lines"]
+        if want_markdown or format == "html":
+            if format == "html":
+                out: Response = HTMLResponse(render_search_html(result, query=text_query, prefix=public_prefix))
+                out.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            else:
+                out = PlainTextResponse(
+                    render_search_markdown(result, query=text_query, prefix=public_prefix),
+                    media_type="text/markdown; charset=utf-8",
+                )
             if mode != "hybrid" and not result.get("notice"):
                 set_public_cache(request, out, 3600 if snapshot else 120, vary_accept=True)
             else:
@@ -716,7 +772,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         return build_mission_context(
             raw,
             snapshot=resolved_snapshot,
-            prefix=cookie_path,
+            prefix=public_prefix,
             before=before,
             after=after,
             requested_script=script,
@@ -1021,6 +1077,18 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         import platform
         import sqlite3
         return {"version": VERSION, "platform": platform.platform(), "python": platform.python_version(), "sqlite": sqlite3.sqlite_version, "data": runtime.status_data(), "embedding": runtime.embedding_status(), "api_usage": runtime.usage, "jobs": runtime.public_jobs()}
+
+    if public_readonly:
+        from .public_index import register_index
+        register_index(
+            app, runtime, public_prefix, reader, set_public_cache, limited, mission_read_limit,
+            include_mcp_guide=bool(origin),
+        )
+        if origin:
+            from .public_mcp import register_mcp
+            mcp_http = register_mcp(app, runtime, public_prefix, set_public_cache, limited, mission_read_limit,
+                                    execute_search, load_mission_context, mission, random_story,
+                                    SearchRequest, RandomRequest)
 
     bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
     static = bundle_root / "frontend" / "dist"

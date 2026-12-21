@@ -296,7 +296,7 @@ def render_context_markdown(context: dict[str, Any]) -> str:
         f"- 出处：{' · '.join(part for part in meta_parts if part)}",
         f"- 任务 ID：`{mission['id']}` | 快照：`{context['snapshot']}` | 范围：{range_text}",
         f"- 交互阅读器：{context['reader_url']}",
-        f"- 可读链接：{context['share_url']}",
+        f"- 可读链接：[引用原文]({context['share_url']})",
     ]
     if origin := mission.get("dialogue_origin"):
         names = " / ".join(item.get("name", "") for item in origin.get("origins", []) if item.get("name"))
@@ -334,6 +334,28 @@ def render_context_markdown(context: dict[str, Any]) -> str:
     return "\n".join(header + body) + "\n"
 
 
+def linked_search_result(result: dict[str, Any], prefix: str, markdown: bool) -> dict[str, Any]:
+    """Build shareable GET results without mutating cached rows or POST responses."""
+    snapshot = result["snapshot"]
+    rows = []
+    for original in result["results"]:
+        row = dict(original)
+        mission = str(row["mission_id"])
+        line = row.get("line_id")
+        params = {"line_id": line} if line else {}
+        params["snapshot"] = snapshot
+        if markdown:
+            params["format"] = "markdown"
+        row["context_url"] = f"{prefix}api/v1/missions/{quote(mission, safe='')}/context?{urlencode(params)}"
+        row["share_url"] = build_share_url(prefix, mission, line_id=line, snapshot=snapshot)
+        rows.append(row)
+    missions = [
+        {**item, "share_url": build_share_url(prefix, item["mission_id"], snapshot=snapshot)}
+        for item in result.get("matched_missions") or []
+    ]
+    return {**result, "results": rows, "matched_missions": missions, "next_url": None}
+
+
 def render_search_markdown(result: dict[str, Any], *, query: str, prefix: str) -> str:
     snapshot = result.get("snapshot") or ""
     lines = [
@@ -368,22 +390,67 @@ def render_search_markdown(result: dict[str, Any], *, query: str, prefix: str) -
             ver = "对白版本待核实" if origin else format_version(item.get("version"), item.get("version_status"))
             speaker = clean_speaker(item.get("speaker"), str(item.get("kind") or ""))
             text = clean_display_text(item.get("display_text") or item.get("text") or "").replace("\n", " / ")
-            ctx_url = (
-                f"{prefix}api/v1/missions/{quote(str(item['mission_id']), safe='')}/context"
-                f"?{urlencode({k: v for k, v in (('line_id', item.get('line_id')), ('snapshot', snapshot), ('format', 'markdown')) if v})}"
-            )
-            share_url = build_share_url(
-                prefix,
-                item["mission_id"],
-                line_id=item.get("line_id"),
-                script=item.get("script"),
-                snapshot=snapshot,
-            )
             lines.append(f"{idx}. **{title}**（{item.get('world') or '剧情对白'} · {ver}）")
             lines.append(f"   - **{speaker}**：{text}")
-            lines.append(f"   - 上下文：{ctx_url} | 可读页：{share_url}")
+            lines.append(f"   - [上下文]({item['context_url']}) · [引用原文]({item['share_url']})")
+            if item.get("context"):
+                lines.append("   - 前后文（按剧本顺序，分支可能互斥）")
+                for entry in item["context"]:
+                    tag = "命中" if entry["is_anchor"] else "选项" if entry["kind"] == "option" else ""
+                    label = f"[{tag}] " if tag else ""
+                    line_text = entry["text"].replace("\n", " / ")
+                    lines.append(f"     - {label}{entry['speaker']}：{line_text}")
+    if result.get("next_url"):
+        lines.extend(["", f"[下一页]({result['next_url']})"])
 
     return "\n".join(lines) + "\n"
+
+
+def render_search_html(result: dict[str, Any], *, query: str, prefix: str) -> str:
+    """No-script search page. Treat all query and archive content as plain text."""
+    e = html.escape
+    title = e(query or "按条件浏览")
+    parts = [
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        f'<title>{title} · 星轨档案</title>',
+        '<style>body{max-width:48rem;margin:3rem auto;padding:0 1rem;font:16px/1.8 system-ui;'
+        'color:#232942;background:#f8f9fc;overflow-wrap:anywhere}a{color:#3454a3}article{background:white;'
+        'padding:1rem 1.4rem;margin:1rem 0;border:1px solid #dde2ef;border-radius:12px}h2{font-size:1.1rem}'
+        'input,button{font:inherit;padding:.25rem .6rem;max-width:65%}mark{background:#ffedb6}</style></head><body>',
+        f'<nav><a href="{e(prefix)}">星轨档案</a> · <a href="{e(prefix)}llms.txt">AI 检索指南</a></nav>',
+        f'<main><h1>{title}</h1><form method="get" action="{e(prefix)}api/v1/search">',
+        f'<input aria-label="关键词" name="q" required maxlength="1000" value="{e(query)}">',
+        '<input type="hidden" name="format" value="html"><input type="hidden" name="context" value="2">',
+        '<input type="hidden" name="limit" value="5"><button>检索</button></form>',
+        f'<p>共 {result["total"]} 条相关结果，按剧本顺序展示前后文，分支可能互斥。</p>',
+    ]
+    if result.get("notice"):
+        parts.append(f'<p>{e(result["notice"])}</p>')
+    for mission in result["matched_missions"]:
+        parts.append(f'<p>同名任务 · <a href="{e(mission["share_url"])}">{e(mission["mission_name"])}</a></p>')
+    if not result["results"]:
+        parts.append("<p>未找到对白，请缩短关键词或尝试角色全名。</p>")
+    for row in result["results"]:
+        origin = row.get("dialogue_origin")
+        name = (origin or {}).get("title") or clean_mission_name(row.get("mission_name"), row.get("chapter"), row.get("world"))
+        version = "对白版本待核实" if origin else format_version(row.get("version"), row.get("version_status"))
+        parts.append(f'<article><h2>{e(name)} · {e(version)}</h2>')
+        if row.get("context"):
+            for line in row["context"]:
+                text = e(line["speaker"] + "：" + line["text"])
+                if line["is_anchor"]:
+                    text = f"<mark>{text}</mark>"
+                parts.append(f"<p>{text}</p>")
+        else:
+            speaker = clean_speaker(row.get("speaker"), row.get("kind") or "")
+            text = clean_display_text(row.get("display_text") or row.get("text"))
+            parts.append(f'<p>{e(speaker)}：{e(text)}</p>')
+        url = e(row["share_url"])
+        parts.append(f'<a href="{url}&amp;preview=1">查看前后文</a> · <a href="{url}">引用原文</a></article>')
+    if result.get("next_url"):
+        parts.append(f'<a rel="next" href="{e(result["next_url"])}">下一页</a>')
+    return "".join(parts) + "</main></body></html>"
 
 
 def render_mission_html(context: dict[str, Any], *, public_readonly: bool, prefix: str) -> str:
@@ -553,6 +620,12 @@ def render_llms_txt(
 > 《崩坏：星穹铁道》中文剧情、台词、出处与版本检索服务（v{version}）。
 > 本文件面向 AI Agent 与自动化工具，列出公开只读接口与推荐用法。
 
+## 一次请求查原句和出处
+
+[试查「生命因何而沉睡」]({prefix}api/v1/search?q={quote("生命因何而沉睡")}&limit=3&context=2&format=markdown) · [OpenAPI]({prefix}api/v1/openapi.json)
+
+只支持网页阅读的工具可选 [HTML 结果]({prefix}api/v1/search?q={quote("生命因何而沉睡")}&limit=3&context=2&format=html)。用 GET 请求上面的搜索地址，把 q 换成原句中的几个关键词即可。无需登录、密钥、JavaScript 或额外请求头。context=2 会展开首条命中前后各两句，范围 0–10。JSON 调用可把 format 改为 json，读取 results[0].context、results[0].share_url 和 results[0].context_url。引用时保留 share_url 中的快照和行号。相关结果不一定是原句，请核对说话人、原文和分支。找不到时先缩短关键词，再试 mode=fuzzy。下一页使用 next_url。
+
 ## 快速使用建议
 
 - **首选免密钥模式**：使用 `mode=text`（精准关键词，支持空格分词与常见角色外号如 `老杨`→`瓦尔特`、`萨姆`→`流萤`）或 `mode=fuzzy`（错字容错，需至少 3 字）。无需任何 API 密钥，延迟低且稳定。
@@ -620,6 +693,7 @@ def render_robots_txt(*, public_readonly: bool, prefix: str) -> str:
         f"Disallow: {prefix}api/v1/auth/\n"
         f"Disallow: {prefix}api/v1/feedback\n"
         f"Disallow: {prefix}assets/admin-\n"
+        f"Disallow: {prefix}mcp$\n"
         "\n"
         "User-agent: CCBot\n"
         "Disallow: /\n"
@@ -628,16 +702,41 @@ def render_robots_txt(*, public_readonly: bool, prefix: str) -> str:
     )
 
 
-def build_public_openapi(app: FastAPI, *, version: str) -> dict[str, Any]:
+def build_public_openapi(app: FastAPI, *, version: str, prefix: str = "/") -> dict[str, Any]:
     """Generate an OpenAPI schema strictly restricted to public read-only routes."""
     public_routes = [
         route
         for route in app.routes
         if getattr(route, "path", None) in PUBLIC_OPENAPI_PATHS
     ]
-    return get_openapi(
+    spec = get_openapi(
         title="星轨档案 · 公开只读检索 API",
         version=version,
         description="《崩坏：星穹铁道》中文剧情、台词与版本只读检索接口。免密钥推荐使用 mode=text 或 mode=fuzzy。",
+        servers=[{"url": prefix.rstrip("/") or "/"}],
         routes=public_routes,
     )
+    search = spec["paths"]["/api/v1/search"]["get"]
+    search["description"] = "免密钥。传 q、limit=3、context=2 可一次获取原句、首条前后文和引用链接。"
+    search["responses"]["200"]["content"] = {
+        "text/markdown": {"schema": {"type": "string"}},
+        "text/html": {"schema": {"type": "string"}},
+        "application/json": {"schema": {"type": "object", "properties": {
+            "total": {"type": "integer"}, "snapshot": {"type": "string"},
+            "next_url": {"type": ["string", "null"]},
+            "results": {"type": "array", "items": {"type": "object", "properties": {
+                **{k: {"type": "string"} for k in ("mission_id", "line_id", "speaker", "text",
+                                                    "mission_name", "context_url", "share_url")},
+                "context": {"type": "array", "items": {"type": "object", "properties": {
+                    "speaker": {"type": "string"}, "text": {"type": "string"}, "is_anchor": {"type": "boolean"},
+                }}},
+            }}},
+        }}},
+    }
+    for path in ("/api/v1/missions/{identifier}/context", "/m/{identifier}"):
+        content = spec["paths"][path]["get"]["responses"]["200"]["content"]
+        content["text/markdown"] = {"schema": {"type": "string"}}
+        if path.startswith("/m/"):
+            content.pop("application/json", None)
+            content["text/html"] = {"schema": {"type": "string"}}
+    return spec

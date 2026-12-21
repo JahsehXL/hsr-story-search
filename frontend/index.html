@@ -6,16 +6,27 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="查找崩坏：星穹铁道的剧情原文，沿着线索回到故事发生的地方。" />
     <link rel="alternate" type="text/plain" title="AI 接口说明 (llms.txt)" href="./llms.txt" />
+    <link rel="service-desc" type="application/json" href="./api/v1/openapi.json" />
+    <link rel="sitemap" type="application/xml" href="./sitemap.xml" />
     <title>星轨档案 · 剧情检索</title>
   </head>
   <body>
-    <div id="root"></div>
-    <noscript>
-      <main style="max-width:720px;margin:40px auto;padding:0 16px;font-family:sans-serif;line-height:1.7;">
+    <div id="root">
+      <main style="max-width:720px;margin:40px auto;padding:0 16px;font-family:sans-serif;line-height:1.7">
         <h1>星轨档案 · 崩坏：星穹铁道剧情检索</h1>
-        <p>完整交互阅读器需要启用 JavaScript。如果你是 AI Agent 或使用无脚本客户端，可直接查阅 <a href="./llms.txt">llms.txt 接口说明</a> 或调用只读检索接口 <code>./api/v1/search?q=关键词&amp;mode=text</code>。</p>
+        <p>输入台词片段、角色或任务名，查找原文、说话人、版本和前后文。公开站点免登录、免密钥。</p>
+        <form action="./api/v1/search" method="get">
+          <input name="q" aria-label="剧情关键词" required maxlength="1000" placeholder="输入台词或角色名" />
+          <input type="hidden" name="format" value="html" />
+          <input type="hidden" name="limit" value="5" />
+          <input type="hidden" name="context" value="2" />
+          <button type="submit">搜索剧情</button>
+        </form>
+        <p><a href="./api/v1/search?q=%E7%94%9F%E5%91%BD%E5%9B%A0%E4%BD%95%E8%80%8C%E6%B2%89%E7%9D%A1&amp;limit=3&amp;context=2&amp;format=html">试查「生命因何而沉睡」</a> · <a href="./llms.txt">AI 检索指南</a> · <a href="./api/v1/openapi.json">OpenAPI</a></p>
+        <p><a href="./browse/">剧情目录</a> · <a href="./mcp-guide">MCP 接入指南</a></p>
+        <p>工具可直接调用 GET ./api/v1/search?q=关键词&amp;limit=3&amp;context=2&amp;format=markdown，使用引用原文链接核对出处。</p>
       </main>
-    </noscript>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

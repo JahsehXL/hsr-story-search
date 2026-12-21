@@ -272,3 +272,55 @@ def test_local_mode_enforces_loopback_host_for_ai_routes(tmp_path):
             assert client.get("/m/1").status_code == 200
     finally:
         app.state.runtime.close()
+
+
+def test_one_request_citations_and_cache_isolation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HSR_ADMIN_AUTH", "code")
+    monkeypatch.setenv("HSR_ADMIN_CODE", "private-test-admin-code")
+    monkeypatch.delenv("HSR_ACCESS_CODE", raising=False)
+    monkeypatch.setenv("HSR_PUBLIC_PREFIX", "/tools/hsr/")
+    monkeypatch.setenv("HSR_PUBLIC_ORIGIN", "https://story.example")
+    app = create_app(tmp_path / "data", mode="server")
+    source = tmp_path / "rich.db"
+    make_rich_database(source)
+    snap = app.state.runtime.install_snapshot(source)
+    prefix = "https://story.example/tools/hsr/"
+    with TestClient(app, base_url="https://client.example") as client:
+        spec = client.get("/api/v1/openapi.json").json()
+        assert spec["servers"] == [{"url": prefix.rstrip("/")}]
+        assert "text/markdown" in spec["paths"]["/api/v1/search"]["get"]["responses"]["200"]["content"]
+        assert prefix + "api/v1/search?q=" in client.get("/llms.txt").text
+        query = {"q": "生命因何而沉睡", "limit": 1}
+        r = client.get("/api/v1/search", params={**query, "context": 1})
+        assert prefix + "api/v1/openapi.json" in r.headers["link"]
+        item = r.json()["results"][0]
+        assert [x["id"] for x in item["context"]] == ["l2", "l3", "l4"]
+        assert item["context"][1]["is_anchor"]
+        assert item["share_url"] == prefix + "m/100?line=l3&snapshot=" + snap
+        assert item["context_url"].startswith(prefix + "api/v1/missions/100/context?line_id=l3")
+        md = client.get("/api/v1/search", params={**query, "context": 1, "format": "markdown"})
+        assert "[引用原文](" + item["share_url"] in md.text and "[命中] 流萤" in md.text
+        assert "context" not in client.get("/api/v1/search", params=query).json()["results"][0]
+        post = client.post("/api/v1/search", json={"query":query["q"], "mode":"text"})
+        assert "share_url" not in post.json()["results"][0]
+        assert client.get("/api/v1/search", params={**query, "context":11}).status_code == 422
+
+
+def test_public_document_navigation_only(rich_public_app):
+    with TestClient(rich_public_app, base_url="https://story.example") as client:
+        headers = {"Sec-Fetch-Site":"cross-site", "Sec-Fetch-Mode":"navigate", "Sec-Fetch-Dest":"document"}
+        assert client.get("/api/v1/openapi.json", headers=headers).status_code == 200
+        assert client.get("/api/v1/search?q=流萤", headers=headers).status_code == 200
+        assert client.get("/api/v1/search?q=流萤", headers={**headers,"Sec-Fetch-Mode":"cors"}).status_code == 403
+        assert client.post("/api/v1/search", headers=headers, json={"query":"流萤"}).status_code == 403
+        assert client.get("/api/v1/openapi.json", headers={**headers, "X-Embedding-Key":"test"}).status_code == 403
+
+
+def test_html_search_without_javascript(rich_public_app):
+    with TestClient(rich_public_app, base_url="https://story.example") as client:
+        r = client.get("/api/v1/search", params={"q":"生命因何而沉睡", "format":"html", "context":1})
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+        assert "<mark>流萤" in r.text and "引用原文" in r.text and "preview=1" in r.text
+        assert "default-src 'none'" in r.headers["content-security-policy"]
+        r = client.get("/api/v1/search", params={"q":'<script>alert(1)</script>', "format":"html"})
+        assert r.status_code == 200 and "<script>" not in r.text and "&lt;script&gt;" in r.text
