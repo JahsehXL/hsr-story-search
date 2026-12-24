@@ -116,6 +116,7 @@ export interface SearchResponse {
   snapshot: string;
 }
 export interface Mission {
+  order_notice?: string;
   id: string;
   name: string;
   chapter: string;

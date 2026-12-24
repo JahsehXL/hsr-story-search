@@ -169,7 +169,7 @@ def register_index(
             "<style>body{max-width:68rem;margin:2rem auto;padding:0 1rem;font:16px/1.8 system-ui;"
             "color:#202638;background:#f4f5fa}nav{font-size:.92rem;padding:.8rem 0;border-bottom:1px solid #e1e4ef}"
             "main{max-width:60rem;margin:auto}h1{font-size:clamp(1.7rem,4vw,2.4rem);letter-spacing:-.03em}"
-            "h2{font-size:1.2rem;margin-top:2rem}a{color:#405bab;text-decoration:none}a:hover{text-decoration:underline}"
+            "h2{font-size:1.2rem;margin-top:2rem}a{color:#405bab;text-decoration:none}a:hover{text-decoration:underline}article p:target{outline:2px solid currentColor;scroll-margin:2rem}"
             "ul{list-style:none;margin:1rem 0;padding:0;display:grid;"
             "grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.6rem}"
             "li{background:white;border:1px solid #e4e7f1;border-radius:10px;padding:.75rem 1rem;overflow-wrap:anywhere}"
@@ -300,10 +300,12 @@ def register_index(
         m = data["mission"]
         title = clean_mission_name(m.get("name"), m.get("chapter"), m.get("world"))
         body = '<p class="meta">' + html.escape(m["chapter"]) + "</p>" if m.get("chapter") else ""
+        if notice := m.get("order_notice"):
+            body += "<p>" + html.escape(notice) + "</p>"
         first = data["lines"][0]["id"] if data["lines"] else None
         source = build_share_url("", identifier, line_id=first, snapshot=snapshot)
         body += (
-            "<p>剧情包含分支，顺序与触发条件请以游戏内为准。"
+            "<p>剧情包含分支，顺序与触发条件请以游戏内为准。阅读全文请沿分页浏览，¶ 可定位分享单句，无需逐条打开。"
             + link(source, "从本页打开交互阅读器")
             + "</p>"
         )
@@ -348,7 +350,7 @@ def register_index(
                 + '">'
                 + text
                 + " "
-                + link(build_share_url("", identifier, line_id=line["id"], snapshot=snapshot), "¶")
+                + link(build_share_url("", identifier, line_id=line["id"], snapshot=snapshot), "¶", attrs='rel="nofollow" title="在阅读器中定位这句台词"')
                 + "</p>"
             )
         body += "</article>"

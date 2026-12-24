@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from contextlib import closing
 import html
+import hashlib
+import hmac
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import time
 from typing import Annotated, Literal
@@ -89,6 +92,7 @@ _MISSION_TYPE_ALIASES = {
 }
 
 _GENERIC_CLIENTS = frozenset({"其他客户端", "MCP", "HTTPX", "curl"})
+_SESSION_KEY = secrets.token_bytes(32)
 
 
 def _norm_token(value: str) -> str:
@@ -196,13 +200,13 @@ def _is_generic_client(label: str) -> bool:
     return label in _GENERIC_CLIENTS or base in _GENERIC_CLIENTS
 
 
-def record(path, tool, client, status, milliseconds):
+def record(path, tool, client, status, milliseconds, session=None, session_source=None, search_hit=None, search_facet=None):
     try:
         with closing(sqlite3.connect(path, timeout=1)) as db, db:
             now = int(time.time())
             db.execute(
-                "INSERT INTO calls(ts,tool,client,status,ms) VALUES(?,?,?,?,?)",
-                (now, tool, client, status, milliseconds),
+                "INSERT INTO calls(ts,tool,client,status,ms,session,session_source,search_hit,search_facet) VALUES(?,?,?,?,?,?,?,?,?)",
+                (now, tool, client, status, milliseconds, session, session_source, search_hit, search_facet),
             )
             db.execute("DELETE FROM calls WHERE ts < ?", (now - 31 * 86400,))
     except sqlite3.Error:
@@ -266,6 +270,10 @@ def register_mcp(
             "tool TEXT, client TEXT, status TEXT, ms INTEGER)"
         )
         db.execute("CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts)")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(calls)")}
+        for name, sqltype in (("session", "TEXT"), ("session_source", "TEXT"), ("search_hit", "INTEGER"), ("search_facet", "TEXT")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE calls ADD COLUMN {name} {sqltype}")
 
     def client_ip_of(request):
         return getattr(request.state, "client_ip", request.client.host if request.client else "unknown")
@@ -344,6 +352,19 @@ def register_mcp(
                 query=query, mode=mode, limit=limit, offset=offset, filters=filters, snapshot=snapshot
             )
             result = linked_search_result(execute(payload, request, user), prefix, False)
+            request.state.search_hit = int(bool(result.get("total")))
+            if resolved_world:
+                request.state.search_facet = "世界 · " + resolved_world
+            elif resolved_type:
+                request.state.search_facet = "任务类型 · " + mission_type_label(resolved_type)
+            else:
+                # Only retain a query if it exactly matches a catalog speaker.
+                try:
+                    _, _, catalog_data = catalog_summary()
+                    if query in catalog_data.get("characters", []):
+                        request.state.search_facet = "角色 · " + query
+                except Exception:
+                    pass
             result["results"] = [compact(r) for r in result["results"]]
             if context_lines and result["results"] and result["results"][0].get("line_id"):
                 first = result["results"][0]
@@ -358,6 +379,8 @@ def register_mcp(
                 )
                 if not window["anchor_missing"]:
                     first["context"] = window["lines"]
+                    if notice := window["mission"].get("order_notice"):
+                        first["order_notice"] = notice
             result["matched_missions"] = result["matched_missions"][:5]
             result.pop("next_url", None)
             next_offset = offset + len(result["results"])
@@ -448,6 +471,10 @@ def register_mcp(
             if not path:
                 raise ToolError("剧情数据尚未就绪，请稍后重试")
             chars = [c for c in search_characters(path, query, limit + 5) if c and c != "???"][:limit]
+            if query:
+                request.state.search_hit = int(bool(chars))
+                if query in chars:
+                    request.state.search_facet = "角色 · " + query
             return {"snapshot": snap, "characters": chars}
 
         return await invoke(ctx, work)
@@ -542,6 +569,12 @@ def register_mcp(
             request.state.mcp_status = "error"
             request.state.mcp_client = client_label(headers.get("user-agent", ""))
             client_ip = client_ip_of(request)
+            raw_session = headers.get("mcp-session-id", "")[:256]
+            session_source = "protocol" if raw_session else "estimated"
+            # A process-local secret and day bucket prevent storing raw IPs or session IDs.
+            seed = raw_session if raw_session else client_ip + "\0" + headers.get("user-agent", "")[:256]
+            day = str(int(time.time()) // 86400)
+            session = hmac.new(_SESSION_KEY, (day + "\0" + session_source + "\0" + seed).encode("utf-8", "replace"), hashlib.sha256).hexdigest()[:32]
             try:
                 try:
                     limited("mcp:" + client_ip, 180)
@@ -560,6 +593,10 @@ def register_mcp(
                         request.state.mcp_client,
                         request.state.mcp_status,
                         round((time.monotonic() - start) * 1000),
+                        session,
+                        session_source,
+                        getattr(request.state, "search_hit", None) if request.state.mcp_status == "ok" else None,
+                        getattr(request.state, "search_facet", None) if request.state.mcp_status == "ok" else None,
                     )
 
     app.router.add_route("/mcp", Gateway(), methods=["GET", "POST", "DELETE"], include_in_schema=False)
@@ -590,7 +627,7 @@ h2{{font-size:1.2rem;margin-top:1.8rem}}dt{{font-weight:600;margin-top:.6rem}}dd
 <dt>get_random_dialogue</dt><dd>随机查看一句对白。</dd></dl>
 <h2>可选 JSON 配置</h2><p>适用于使用 mcpServers 和 url 字段的客户端。其他客户端请按其设置页填写。</p>
 <pre>{config}</pre><p>仅开放只读工具，免密钥。请勿提交私人信息。本站统计调用工具、客户端类别、时间、结果与耗时。
-工具统计不保存检索词。请求受频率限制，请勿批量抓取。</p></main></body></html>"""
+工具统计仅记录与目录完全一致的角色名、已识别的世界或任务类型，不保存其他检索内容。请求受频率限制，请勿批量抓取。</p></main></body></html>"""
         )
         result.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"

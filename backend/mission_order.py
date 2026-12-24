@@ -290,6 +290,26 @@ class _SourceReader:
                     yield path.relative_to(self._dir_root).as_posix()
 
 
+def _early_48_order(mid: str, scripts: list[str]) -> dict[str, tuple[float, str]]:
+    """Only use the first 4.8 export's grouping until real scene scripts arrive."""
+    # Partial mission graph ranks pull isolated hints ahead of the opening scenes.
+    # Require the exact recovered groups, with the previous chapter recap first.
+    slots = {
+        "1054800": set(range(22)) - {5, 12},
+        "1054802": set(range(47)) - {34},
+        "1054803": set(range(17)) - {2, 5, 8},
+        "1054804": {0, 1, 3, 4, 5, 6, 7, 14, 15, 16, 17, 19},
+    }
+    if mid not in slots:
+        return {}
+    expected = [f"Recovered/Mission/{mid}/158{mid[-2:]}{slot:02d}.json" for slot in sorted(slots[mid])]
+    if mid == "1054800":
+        expected.insert(0, "Config/Level/Mission/1054800/Act/Act105480099.json")
+    if set(scripts) != set(expected):
+        return {}
+    return {sc: (float(i), "provisional_48") for i, sc in enumerate(expected, 1)}
+
+
 class _MissionOrderBuilder:
     def __init__(self, reader: _SourceReader, voice_sentences: dict[str, str | None] | None = None):
         self.reader = reader
@@ -902,6 +922,9 @@ class _MissionOrderBuilder:
         orders: dict[str, dict[str, tuple[float, str]]] = {}
 
         for mid, scripts in mission_scripts.items():
+            if mid.startswith("10548") and (provisional := _early_48_order(mid, scripts)):
+                orders[mid] = provisional
+                continue
             # 《死亡蕉社》的并行关卡组会把第六幕排到第二幕前。仅在十幕齐全时
             # 使用已核对的配音顺序，保留其他来源及后续新增脚本的任务图排序。
             if mid == "1034212":

@@ -250,6 +250,8 @@ def build_mission_context(
         "version_status": "unknown" if anchor_origin else (mission.get("version_status") or "unknown"),
         "version_display": version_display,
     }
+    if notice := mission.get("order_notice"):
+        mission_meta["order_notice"] = notice
     if anchor_origin:
         mission_meta["dialogue_origin"] = anchor_origin
 
@@ -302,6 +304,8 @@ def render_context_markdown(context: dict[str, Any]) -> str:
         names = " / ".join(item.get("name", "") for item in origin.get("origins", []) if item.get("name"))
         if names:
             header.append(f"- 多个出处：{names}")
+    if notice := mission.get("order_notice"):
+        header.append(f"- 提示：{notice}")
     if context.get("anchor_missing"):
         header.append("- 提示：此快照中找不到目标台词 ID，以下展示任务开头上下文。")
 
@@ -394,7 +398,7 @@ def render_search_markdown(result: dict[str, Any], *, query: str, prefix: str) -
             lines.append(f"   - **{speaker}**：{text}")
             lines.append(f"   - [上下文]({item['context_url']}) · [引用原文]({item['share_url']})")
             if item.get("context"):
-                lines.append("   - 前后文（按剧本顺序，分支可能互斥）")
+                lines.append("   - 前后文：" + item.get("order_notice", "按剧本顺序，分支可能互斥。"))
                 for entry in item["context"]:
                     tag = "命中" if entry["is_anchor"] else "选项" if entry["kind"] == "option" else ""
                     label = f"[{tag}] " if tag else ""
@@ -423,7 +427,7 @@ def render_search_html(result: dict[str, Any], *, query: str, prefix: str) -> st
         f'<input aria-label="关键词" name="q" required maxlength="1000" value="{e(query)}">',
         '<input type="hidden" name="format" value="html"><input type="hidden" name="context" value="2">',
         '<input type="hidden" name="limit" value="5"><button>检索</button></form>',
-        f'<p>共 {result["total"]} 条相关结果，按剧本顺序展示前后文，分支可能互斥。</p>',
+        f'<p>共 {result["total"]} 条相关结果，前后文中的分支可能互斥。</p>',
     ]
     if result.get("notice"):
         parts.append(f'<p>{e(result["notice"])}</p>')
@@ -437,6 +441,8 @@ def render_search_html(result: dict[str, Any], *, query: str, prefix: str) -> st
         version = "对白版本待核实" if origin else format_version(row.get("version"), row.get("version_status"))
         parts.append(f'<article><h2>{e(name)} · {e(version)}</h2>')
         if row.get("context"):
+            if notice := row.get("order_notice"):
+                parts.append(f"<p>{e(notice)}</p>")
             for line in row["context"]:
                 text = e(line["speaker"] + "：" + line["text"])
                 if line["is_anchor"]:
@@ -512,6 +518,7 @@ def render_mission_html(context: dict[str, Any], *, public_readonly: bool, prefi
         if names:
             origin_html = f'<p class="notice">多个出处：{e(names)}</p>'
 
+    order_html = f'<p class="notice">{e(mission["order_notice"])}</p>' if mission.get("order_notice") else ""
     missing_html = (
         '<p class="notice">提示：此快照中找不到目标台词 ID，以下展示任务开头上下文。</p>'
         if context.get("anchor_missing")
@@ -590,6 +597,7 @@ def render_mission_html(context: dict[str, Any], *, public_readonly: bool, prefi
       </div>
     </header>
     {origin_html}
+    {order_html}
     {missing_html}
     <section aria-label="剧情上下文">
       {body_html}

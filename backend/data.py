@@ -2420,7 +2420,10 @@ def get_mission(path: Path | str, mission_id: str, line_id: str | None = None,
             condition += " AND script=?"
             args.append(script)
         all_lines = [dict(row) for row in conn.execute(f"SELECT * FROM lines WHERE {condition}", args)]
+        mission = dict(mission)
         script_ranks = _load_mission_script_order(conn, str(mission_id))
+        if any(source.startswith("provisional_") for _, source in script_ranks.values()):
+            mission["order_notice"] = "场景顺序暂定，部分选项和分支尚未区分，相邻台词可能来自不同剧情路线。"
         ordered_scripts: set[str] = set()
         optional_scripts: set[str] = set()
         if script_ranks:
@@ -2475,7 +2478,7 @@ def get_mission(path: Path | str, mission_id: str, line_id: str | None = None,
         if scripts:
             placeholders = ",".join("?" for _ in scripts)
             edges = [dict(row) for row in conn.execute(f"SELECT DISTINCT * FROM edges WHERE script IN ({placeholders})", scripts)]
-        return {"mission": dict(mission), "lines": lines, "edges": edges, "anchor_line_id": line_id, "anchor_missing": anchor_missing,
+        return {"mission": mission, "lines": lines, "edges": edges, "anchor_line_id": line_id, "anchor_missing": anchor_missing,
                 "recalls": [dict(row) for row in conn.execute("SELECT * FROM recalls WHERE mission_id=?", (str(mission_id),))],
                 "scripts": [row[0] for row in conn.execute("SELECT DISTINCT script FROM lines WHERE mission_id=? ORDER BY script", (str(mission_id),))],
                 "ordered_scripts": sorted(ordered_scripts), "optional_scripts": sorted(optional_scripts),

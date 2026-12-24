@@ -694,6 +694,8 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                 )
                 if not window["anchor_missing"]:
                     first["context"] = window["lines"]
+                    if notice := window["mission"].get("order_notice"):
+                        first["order_notice"] = notice
         if want_markdown or format == "html":
             if format == "html":
                 out: Response = HTMLResponse(render_search_html(result, query=text_query, prefix=public_prefix))
@@ -828,7 +830,8 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         context = load_mission_context(
             identifier,
             line_id=line or line_id,
-            script=script,
+            # Reader links carry the original script as a hint, not a filter.
+            script=None if line or line_id else script,
             snapshot=snapshot,
             before=before,
             after=after,

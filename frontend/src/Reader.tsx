@@ -267,6 +267,7 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
         <h1>{name}</h1>
         <button className={`icon-button bookmark-button ${bookmarked ? 'is-saved' : ''}`} title={bookmarkLabel} aria-label={bookmarkLabel} onClick={onBookmark}>{bookmarked ? '★' : '☆'}</button>
       </div>
+      {mission?.order_notice && <p className="reader-order-note">{mission.order_notice}</p>}
       {origin && <DialogueOrigins origin={origin} />}
       {editing && !onOpenCurrentForVersion && <form className="version-editor" onSubmit={async event => {
         event.preventDefault(); setSaving(true); setSaveError('');

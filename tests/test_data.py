@@ -1599,3 +1599,15 @@ class DataTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_first_48_order_retires_when_scene_scripts_change():
+    from backend.mission_order import _early_48_order
+
+    mid = "1054802"
+    groups = [f"Recovered/Mission/{mid}/15802{i:02d}.json" for i in range(47) if i != 34]
+    order = _early_48_order(mid, groups[::-1])
+    assert list(order) == groups
+    assert all(source == "provisional_48" for _, source in order.values())
+    assert not _early_48_order(mid, groups[:-1])
+    assert not _early_48_order(mid, groups + [f"Story/Mission/{mid}/Story105480250.json"])
