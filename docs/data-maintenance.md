@@ -4,7 +4,7 @@
 
 | 目标 | 从这里开始 |
 | --- | --- |
-| 为剧情 CG 建索引、验证截图与跳转 | [CG 样片维护](cg-search.md) |
+| 为剧情 CG 建索引、验证截图与跳转 | [CG 建库与验收](#cg-建库与验收) |
 | 核对当前数据、准备基线 | [准备工作目录](#准备工作目录) |
 | 更新剧情、修复漏句或分支 | [从固定提交重建](#从固定提交重建) |
 | 只补版本、改排序或标注出处 | [局部修复](#局部修复) |
@@ -68,11 +68,9 @@ if ($LASTEXITCODE -ne 0) { throw '请检查构建报告' }
 
 优先使用 `VideoConfig.json` 指向的原始字幕文件。文件缺失时，导入器按完整路径和 VideoID 查询 [字幕映射](../backend/resources/video_captions.json)，从当前中文文本表依次取回每条原文。全部存在且以换行拼接后的 UTF-8 内容通过 SHA-256 校验才补录。
 
-检查构建报告中 `source_quality_audit.caption_stats` 的回退数量和警告。原文件和映射都不存在时计入 `missing_caption_file`。有映射但视频编号不符、原文缺失或整段校验失败时计入 `fallback_mismatch`，整段跳过。4.7 互动演出 Act105470317 通过面板和三个视频编号识别，在脚本中无法唯一定位时报告 `qte_unrecognized`。两类警告都可在 `caption_issues` 中查到脚本和原因。若上游改文案，先重新核对整段，再更新映射。
+检查构建报告中 `audit.source_quality_audit.caption_stats` 的回退数量和警告。原文件和映射都不存在时计入 `missing_caption_file`。有映射但视频编号不符、原文缺失或整段校验失败时计入 `fallback_mismatch`，整段跳过。4.7 互动演出 Act105470317 通过面板和三个视频编号识别，在脚本中无法唯一定位时报告 `qte_unrecognized`。两类警告都可在 `caption_issues` 中查到脚本和原因。若上游改文案，先重新核对整段，再更新映射。
 
-4.7 基线为 `2c8a218502ebfccaf6e01675b0bdf6948d723bbb`。标为 `srt` 的记录按本地简中轨时间码排列，保留原文中的性别变量、注音和双语换行。第五章 Act170 的第八句在文本表中排在末尾，需按视频移回第八位。标为 `textmap` 的六组没有原片，第三章 Act131、151、331、401、411 根据相邻旧版字幕与重演脚本交叉核对，保留 Act401 的新增注音。第五章 Act230 位于 Act210 和 Act240 之间，任务 1054210 的 G37 顺序为演出 11、12、99。以上六组仅恢复文本，拿到原片后应复核顺序。
-
-补录后按任务脚本核对首尾句、跨脚本排序和分支。战斗引用需从 StageWin 追到 StageBgTalk 和对应 BattlePlayVideo。第五章 Act111 与 Act115 分别出现在 `LimaoNewsPost.json` 的广告和动画宣传帖中，Act3040 属于短信视频 150421，SkinShow 1141501 为换装展示。这四组不插入任务。有简中原片的三组保留映射，缺原片且无任务触发的 Act115 只保留候选文本。具体核验材料保存在本地 `data/maintenance/2026-12-13-cg-audit`。
+补录后按任务脚本核对首尾句、跨脚本排序和分支。战斗演出需从 `StageWin` 追到 `StageBgTalk` 和对应的 `BattlePlayVideo`。没有任务触发证据的素材不要直接插入剧情。
 
 ## 局部修复
 
@@ -134,8 +132,57 @@ if ($LASTEXITCODE -ne 0) { throw '打包失败' }
 
 - **本地试用**　运行 `& $Python launcher.py --data-dir "$Case/preview"`，在「管理 → 数据与更新」安装标准包。确认后再向目标实例安装。需要语义搜索时，按[索引指南](build-guide.md#本地重建索引)补齐并导出含索引的数据包。
 - **统一后台**　上传标准包生成候选，核对线上基线与差异。需要补索引时先确认模型、缓存和预计调用量。基线变化后重新生成候选。明确接受仅关键词检索时才选择跳过索引。
-- **发布后**　核对活动快照、索引及同一组搜索和阅读结果。将来源 SHA、下载哈希、代码提交、解析器修订、差异报告、抽查结果及前后快照编号保存在本次维护目录。
+- **发布后**　核对活动快照、索引及同一组搜索和阅读结果。启用了 CG 检索时，另做[镜头跳转检查](#安装与回退-cg-库)。将来源 SHA、下载哈希、代码提交、解析器修订、差异报告、抽查结果及前后快照编号保存在本次维护目录。
 
 `current.json` 中的 `snapshot` 指向当前库，`previous` 指向上一版。后台任务进入「正在提交数据」后无法暂停或取消。已启用的数据可通过「恢复上一份快照」切回。保留旧快照供原分享链接访问。
 
 保存手工版本标注时会复制数据库，需预留一份副本的空间。标注随 `mission_overrides` 一起写入指针，回滚快照后仍保留，未来导入会重新应用。如需撤销标注，请单独更正。备份时保存指针、相关快照和旧实例的 `mission-overrides.json`。
+
+## CG 建库与验收
+
+已有 CG 包时直接看[安装与回退](#安装与回退-cg-库)。自己建库需要目标实例的剧情快照、匹配的游戏数据源、CG 原片和 FFmpeg（含 ffprobe）。以下示例从仓库根目录运行，每一步成功后再继续。
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$tool = 'scripts/data_tools.py'
+$work = 'data/cg/work'
+$videos = '<CG 原片目录>'
+$source = '<与剧情快照匹配的游戏数据目录>'
+$run = 'data/maintenance/cg-' + [guid]::NewGuid().ToString('N')
+$sample = "$work/pilot.json"
+& $py $tool cg scan --source $videos
+& $py $tool cg references
+```
+
+从 `$work/scan.json` 选取完整记录，保存为 JSON 数组 `$sample`。省略 `--inventory` 会选中全部扫描记录。先抽帧、核验时间戳和字幕，再关联任务。
+
+```powershell
+& $py $tool cg --inventory $sample extract --source $videos --workers 4
+& $py $tool cg --inventory $sample audit-frames
+& $py $tool cg --inventory $sample link --source $source
+& $py $tool cg --inventory $sample describe --cached-only
+```
+
+`--cached-only` 只校验并合并已有标注。需要新标注时，先登录 `agy`，再用 `cg describe --help` 查看可选模型。移除此参数会通过 `agy` 将选中截图、角色参考图和任务提示交给标注服务。建语义索引还会向嵌入服务发送描述文本，可能产生费用。仅测试关键词时给 `index` 和 `evaluate` 都加上 `--lexical`。
+
+```powershell
+& $py $tool --report "$run/build.json" cg --inventory $sample index --output "$run/candidate"
+& $py $tool cg audit --candidate "$run/candidate"
+& $py $tool cg package --candidate "$run/candidate" --output "$run/cg.zip"
+```
+
+审计通过后用已知画面检查命中片段、时间戳和剧情跳转。批量评估可用 `cg evaluate --candidate "$run/candidate" --queries <题集路径>`，每题包含 `query`、`category`、`video_id`、`start_ms`、`end_ms`。数据包含缩略图、原片文件名、字幕、描述和索引，分发前确认素材授权。
+
+### 安装与回退 CG 库
+
+先核对目标实例的剧情快照。下例使用默认的本地 `data`，替换包路径后执行。若刚按上节建库，可直接使用 `"$run/cg.zip"`。
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$archive = '<CG 包路径>'
+& $py scripts/data_tools.py cg install --archive $archive
+```
+
+安装后核对返回的版本编号，再执行 `& $py scripts/data_tools.py cg activate --revision <版本编号>`。刷新页面，用已知镜头验证「查看剧情」。需要回退时执行 `& $py scripts/data_tools.py cg rollback`，首次启用没有上一版时会关闭 CG 索引。
+
+剧情快照与 CG 版本分别由 `data/current.json` 和 `data/cg/current.json` 管理。相同剧情包在不同实例的快照编号可能不同。编号不匹配时仍能搜索镜头，但关联跳转会隐藏。针对目标快照重新运行 `link`、`index` 和验收，再打包安装。指定其他实例时，在 `cg` 后、子命令前传入 `--data` 和 `--work`。

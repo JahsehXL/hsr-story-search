@@ -2,7 +2,7 @@
 
 [在线检索](https://jahsehxx.dpdns.org/tools/hsr/) · [剧情目录](https://jahsehxx.dpdns.org/tools/hsr/browse/) · [MCP 接入](https://jahsehxx.dpdns.org/tools/hsr/mcp-guide) · [本地运行](#本地运行) · [Docker 自托管](docs/build-guide.md#docker-自托管) · [数据维护](docs/data-maintenance.md)
 
-检索《崩坏：星穹铁道》的中文剧情和台词。点击结果可跳到原句，查看前后对白、切换玩家选项，或分享当前分支。
+检索《崩坏：星穹铁道》的中文剧情、台词和 CG 镜头。点击结果可跳到原句，查看前后对白、切换玩家选项，或分享当前分支。
 
 ## 怎么找剧情
 
@@ -10,21 +10,25 @@
 | --- | --- | --- |
 | 原句、任务名或角色外号 | 精准关键词 | `老杨`、`三月七 星穹列车` |
 | 人物和情节 | 描述找剧情 | `流萤带开拓者逛游乐园` |
-| CG 画面或连续动作 | [描述找 CG](docs/cg-search.md) | `风堇举起白金方盒`、`姬子先闭眼再抬头` |
+| CG 画面或连续动作 | 描述找 CG | `风堇举起白金方盒`、`姬子先闭眼再抬头` |
 | 想随便读一段 | 随机剧情 | 可先选世界、版本、任务类型或角色 |
 
 「描述找剧情」需要语义索引和可用密钥。「描述找 CG」需要独立的 CG 数据包，复用现有语义密钥，语义不可用时可按关键词匹配。使用前请了解[密钥保存位置与请求方式](docs/build-guide.md#使用现有索引)。
 
+- **找 CG**　展开时间轴查看附近镜头，复制原片文件名和时间点。能确认剧情归属时，点「查看剧情」可跳到对应字幕或附近对白。站点不提供原片播放和下载。
 - **筛选**　角色条件匹配整个片段，命中台词可能由同场其他人说出。搜索完整任务名可从「同名任务直达」进入。
 - **版本**　按任务首次开放或场景组首次出现的版本筛选。后续追加的单句可能更晚，缺少依据的条目显示「待核实」。
 - **收藏与分享**　收藏保存在当前浏览器。分享链接包含快照和台词定位信息，接收方需要能访问对应快照。
-- **目录与 AI 接入**　在线版提供按世界、版本、任务类型和角色生成的[剧情目录](https://jahsehxx.dpdns.org/tools/hsr/browse/)与自动同步的网站地图；同时开放免密钥只读 [AI 检索接口](https://jahsehxx.dpdns.org/tools/hsr/llms.txt)与 [MCP 服务](https://jahsehxx.dpdns.org/tools/hsr/mcp-guide)。
+- **剧情目录**　按世界、版本、任务类型或角色[浏览任务](https://jahsehxx.dpdns.org/tools/hsr/browse/)，也可以直接打开某个任务阅读。
 
 ### AI 如何接入
 
-支持远程 MCP 的客户端可添加站点下的 `/mcp`（Streamable HTTP，保留站点路径前缀），也可直接点击搜索栏下方的「✦ AI 接入」复制接入提示词发给 AI：支持 MCP 会自动配置 MCP，不支持 MCP 会改用公开网页 API。只想让 AI 浏览资料时，可发给它站点的 `llms.txt`。
+点击搜索栏下方的「✦ AI 接入」，复制提示词交给助手。能否自动配置取决于客户端的联网能力和权限。
 
-当前源码中，`search_story` 和 `search_cg` 默认免密钥可用；推荐在配置 MCP 时一并带上个人硅基流动密钥（请求头 `X-HSR-Embedding-Key`，HTTPS 传输、本站不长期保存）以开启混合语义搜索（尤其是按画面找 CG）。弹窗默认提供「省事配置」（自动带入本机浏览器保存的密钥，仅发给信任的 AI 客户端），并保留不含密钥的「手动填密钥（最安全）」模式，也支持调用方自带 `query_vector`。未提供凭据或调用失败时不使用站长额度。参阅[接入与额度说明](docs/cg-search.md#mcp-搜索与额度)。
+- 支持远程 MCP 时，按[接入指南](https://jahsehxx.dpdns.org/tools/hsr/mcp-guide)添加 `https://jahsehxx.dpdns.org/tools/hsr/mcp`。自托管时保留站点路径前缀。
+- 只能访问网页时，可把 [llms.txt](https://jahsehxx.dpdns.org/tools/hsr/llms.txt) 发给助手，供它查阅公开只读接口。
+
+关键词检索无需密钥。「省事配置」可能将浏览器中保存的密钥写入复制内容。若不想把密钥发给助手，选「手动填密钥（最安全）」。MCP 可通过 `X-HSR-Embedding-Key` 请求头提供个人密钥，或由客户端传入 `query_vector`。公开检索不使用站长额度。
 
 ## 本地运行
 
@@ -60,7 +64,7 @@ Windows 便携版已停止主动维护。离线使用可按[构建指南](docs/b
 | --- | --- | --- |
 | 剧情导入、任务排序 | `backend/data.py`、`backend/mission_order.py` | `tests/test_data.py`、`tests/test_data_tools.py` |
 | 检索与随机剧情 | `backend/search.py`、`backend/app.py` | `tests/test_public_search.py`、`tests/test_random.py` |
-| CG 标注、索引与检索 | `scripts/data_tools.py cg`、`backend/cg_search.py`、`frontend/src/CgResults.tsx` | `tests/test_cg_*.py`、`frontend/tests/cg.test.ts`、[样片验收](docs/cg-search.md#验收) |
+| CG 标注、索引与检索 | `scripts/data_tools.py cg`、`backend/cg_search.py`、`frontend/src/CgResults.tsx` | `tests/test_cg_*.py`、`frontend/tests/cg.test.ts`、[CG 建库与验收](docs/data-maintenance.md#cg-建库与验收) |
 | 剧情目录、AI 接口与 MCP | `backend/public_ai.py`、`backend/public_index.py`、`backend/public_mcp.py` | `tests/test_ai_friendly.py`、`tests/test_public_index.py`、`tests/test_public_mcp.py` |
 | 快照、候选发布和索引 | `backend/runtime.py` | `tests/test_runtime.py`、`tests/test_candidates.py`、`tests/test_portability.py` |
 | 阅读器、分支和分享 | `frontend/src/Reader.tsx`、`frontend/src/story.ts` | `frontend/tests/story.test.ts`、`frontend/tests/route.test.ts` |
@@ -82,7 +86,7 @@ $db = "data/snapshots/$snapshot/story.db"
 .\.venv\Scripts\python.exe -m scripts.check_search $db --baseline data/search-before.json --output data/search-after.json
 ```
 
-[构建与部署](docs/build-guide.md) · [更新剧情数据](docs/data-maintenance.md) · [管理后台与认证](docs/admin-security.md)
+[构建与部署](docs/build-guide.md) · [更新剧情数据](docs/data-maintenance.md) · [管理后台与认证](docs/build-guide.md#管理后台与认证)
 
 ## 开源许可与声明
 

@@ -1,10 +1,10 @@
 # 构建与部署指南
 
-[源码运行](../README.md#本地运行) · [语义索引](#使用现有索引) · [Docker 自托管](#docker-自托管) · [Windows 打包](#windows-打包) · [常见问题](#常见问题)
+[源码运行](../README.md#本地运行) · [语义索引](#使用现有索引) · [Docker 自托管](#docker-自托管) · [管理后台与认证](#管理后台与认证) · [Windows 打包](#windows-打包) · [常见问题](#常见问题)
 
 ## 使用现有索引
 
-[描述找 CG](cg-search.md) 使用单独安装的 CG 库，共用下方的语义密钥和查询配置。仅在维护端抽帧、调用 Neon 标注时需要 FFmpeg 和 Antigravity。
+「描述找 CG」 使用单独安装的 CG 库，共用下方的语义密钥和查询配置。使用现成的 CG 包无需安装抽帧或标注工具。自行建库时参阅[CG 建库与验收](data-maintenance.md#cg-建库与验收)。
 
 只用关键词和随机剧情时，可以跳过本节。使用「描述找剧情」时，先确认数据包含完整索引，再在「语义密钥」中配置查询服务。
 
@@ -32,7 +32,7 @@ $Lab = Join-Path (Get-Location).Path ("build/model-" + [guid]::NewGuid().ToStrin
 
 仓库的 [Compose 配置](../compose.yaml) 将宿主机 `./data` 挂载到容器 `/data`，默认监听 `127.0.0.1:8765`。服务器版首页没有本地「管理」按钮。首次部署可直接用标准数据包初始化，已有实例更新见[数据维护流程](data-maintenance.md)。
 
-在 Linux 主机的仓库根目录创建 `.env`。以下是独立口令模式，启动前将占位值换成至少 12 位的随机管理员口令。`HSR_ACCESS_CODE` 留空允许公开只读检索，设置时至少 8 位。仓库的 `.env.example` 用于[统一后台的 Cloudflare Access 模式](admin-security.md)。
+在 Linux 主机的仓库根目录创建 `.env`。以下是独立口令模式，启动前将占位值换成至少 12 位的随机管理员口令。`HSR_ACCESS_CODE` 留空允许公开只读检索，设置时至少 8 位。仓库的 `.env.example` 用于[统一后台的 Cloudflare Access 模式](#管理后台与认证)。
 
 ```dotenv
 HSR_ADMIN_AUTH=code
@@ -83,6 +83,16 @@ location / {
     client_max_body_size 16m;
 }
 ```
+
+## 管理后台与认证
+
+本地启动器通过一次性令牌建立管理会话。服务器版首页只提供检索，独立口令模式通过管理 API 操作。`HSR_ACCESS_CODE` 单独控制读者访问，留空时公开只读。
+
+接入已有统一后台时，参照 [.env.example](../.env.example) 设置 `HSR_ADMIN_AUTH=cloudflare`、团队域名、应用受众和邮箱白名单。`HSR_PUBLIC_PREFIX` 与实际访问路径保持一致，首尾都要有斜杠。此模式关闭管理员口令登录。代理须传递 Access 令牌，后端会校验签名、签发者、受众、时效和身份，单独的邮箱头无法认证。
+
+将管理页面、静态资源及管理 API 全部纳入访问控制，避免公开代理绕过认证直接访问源站。后台响应禁用共享缓存。部署后验证未登录、无权限和管理员三种访问结果，再检查上传与[候选审核](data-maintenance.md#启用与回滚)。
+
+[认证实现](../backend/cloudflare_access.py) · [身份校验测试](../tests/test_access.py) · [Cloudflare 令牌验证文档](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
 
 ## Windows 打包
 
