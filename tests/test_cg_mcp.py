@@ -198,13 +198,24 @@ def test_mcp_visitor_embeddings_only(tmp_path, monkeypatch, caplog, tool, query)
         c.headers[header] = "other-sentinel"
         provider.side_effect = RuntimeError("provider echoed other-sentinel")
         failed = call(c, tool, query=query, offset=1)
-        assert failed["search_mode"] == "text" and failed["notice"]
+        assert failed["search_mode"] == "text" and failed["notice"] and "notice_code" not in failed
         assert provider.call_count == 2 and provider.call_args.args[2] == "other-sentinel"
+        from backend.embeddings import EmbeddingError
+        c.headers[header] = "sk-legacy-sentinel"
+        provider.side_effect = EmbeddingError("Token is invalid", status_code=401)
+        legacy_failed = call(c, tool, query=query, offset=1)
+        assert legacy_failed["search_mode"] == "text"
+        assert legacy_failed["notice_code"] == "siliconflow_key_invalid"
+        assert "2027-01-01" in legacy_failed["notice"]
+        assert "sk-" in legacy_failed["notice"]
+        assert "https://cloud.siliconflow.cn/me/account/ak" in legacy_failed["notice"]
+        assert "X-HSR-Embedding-Key" in legacy_failed["notice"]
+        assert "legacy-sentinel" not in legacy_failed["notice"]
         del c.headers[header]
         c.post("/api/v1/auth/login", json={"admin": True, "code": "isolated-test-admin"}).raise_for_status()
         assert call(c, tool, query=query)["search_mode"] == "text"
         assert call(c, tool, query=query, query_vector=[1., 0., 0.])["search_mode"] == "hybrid"
-        assert provider.call_count == 2
+        assert provider.call_count == 3
         assert runtime.usage == usage_before and not runtime.query_cache
-        assert "sentinel" not in str([result, failed]) + caplog.text
+        assert "sentinel" not in str([result, failed, legacy_failed]) + caplog.text
         assert b"sentinel" not in (runtime.root / "mcp-usage.sqlite3").read_bytes()

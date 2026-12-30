@@ -3,6 +3,32 @@ import type { Status } from './types.ts';
 export const VISITOR_KEY_STORAGE = 'hsr-user-api-key';
 export const VISITOR_ENDPOINT_STORAGE = 'hsr-user-api-base-url';
 export const SILICONFLOW_EMBEDDINGS_URL = 'https://api.siliconflow.cn/v1/embeddings';
+export const SILICONFLOW_KEY_INVALID_CODE = 'siliconflow_key_invalid';
+
+export function isLegacySiliconFlowKey(key: string): boolean {
+  return key.trim().startsWith('sk-');
+}
+
+export function isSiliconFlowEndpoint(endpoint: string): boolean {
+  const value = endpoint.trim();
+  if (!value) return true;
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return host === 'api.siliconflow.cn' || host === 'api.siliconflow.com';
+  } catch {
+    return false;
+  }
+}
+
+export class SiliconFlowAuthError extends Error {
+  readonly status: number;
+  readonly code = SILICONFLOW_KEY_INVALID_CODE;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'SiliconFlowAuthError';
+    this.status = status;
+  }
+}
 
 type KeyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export interface SemanticContext { snapshot: string; embedding: Status['embedding'] }
@@ -103,7 +129,12 @@ export function createSemanticSearchClient(fetcher: typeof fetch = fetch, timeou
         cache: 'no-store',
         signal: controller.signal,
       });
-      if (!response.ok) throw new Error('浏览器直连暂不可用');
+      if (!response.ok) {
+        if ((response.status === 401 || response.status === 403) && isSiliconFlowEndpoint(targetUrl)) {
+          throw new SiliconFlowAuthError(response.status, `硅基流动密钥鉴权失败（HTTP ${response.status}）`);
+        }
+        throw new Error('浏览器直连暂不可用');
+      }
       const body = await response.json();
       if (!Array.isArray(body.data) || body.data.length !== 1 || body.data[0]?.index !== 0) throw new Error('查询向量格式无效');
       return validateQueryVector(body.data[0].embedding, embedding.dimension);
@@ -131,7 +162,10 @@ export function createSemanticSearchClient(fetcher: typeof fetch = fetch, timeou
       } catch (failure) {
         if (cache.get(cacheKey) === pending) cache.delete(cacheKey);
         if (currentGeneration !== generation) throw new Error('语义搜索密钥已更改，请重新搜索');
-        if (endpoint) throw new Error(failure instanceof Error ? `直连自定义接口失败（${failure.message}），请检查接口地址、CORS 设置或密钥` : '直连自定义接口失败');
+        if (endpoint) {
+          if (failure instanceof SiliconFlowAuthError) throw failure;
+          throw new Error(failure instanceof Error ? `直连自定义接口失败（${failure.message}），请检查接口地址、CORS 设置或密钥` : '直连自定义接口失败');
+        }
         return { fallbackKey: key };
       }
     },

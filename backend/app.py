@@ -277,6 +277,26 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             raise ValueError("访客嵌入密钥格式无效")
         return key.strip()
 
+    def semantic_fallback_notice(exc: Exception, visitor_key: str, *, cg_mode: bool = False) -> tuple[str, str]:
+        if isinstance(exc, EmbeddingError) and exc.status_code in {401, 403} and visitor_key:
+            label = "CG 语义检索" if cg_mode else "语义搜索"
+            if visitor_key.startswith("sk-"):
+                return (
+                    f"{label}密钥鉴权失败（HTTP {exc.status_code}），已自动回退关键词搜索。"
+                    "检测到正在使用硅基流动旧版（sk-）API 密钥：2026-12-09 前创建的旧版密钥将于 2027-01-01 起失效。"
+                    "请前往 https://cloud.siliconflow.cn/me/account/ak 新建新版 API 密钥，并在星轨档案「语义密钥」或 MCP 请求头 X-HSR-Embedding-Key 中替换保存。",
+                    "siliconflow_key_invalid",
+                )
+            return (
+                f"{label}密钥鉴权失败（HTTP {exc.status_code}），已自动回退关键词搜索。"
+                "若仍在使用硅基流动 2026-12-09 前创建的旧版 API 密钥（2027-01-01 起失效）或密钥已过期/填写有误，"
+                "请前往 https://cloud.siliconflow.cn/me/account/ak 检查或新建密钥，并在星轨档案「语义密钥」或 MCP 请求头 X-HSR-Embedding-Key 中替换保存。",
+                "siliconflow_key_invalid",
+            )
+        if cg_mode:
+            return "CG 语义检索暂不可用，已显示关键词结果。请检查语义搜索密钥与模型配置。", ""
+        return "语义搜索暂不可用，已显示文字搜索结果。请检查语义搜索密钥与模型配置。", ""
+
     def allow_site_embedding(user: dict) -> bool:
         # MCP always runs as an anonymous reader, even with an admin cookie.
         return not public_readonly or bool(user.get("admin"))
@@ -584,6 +604,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             visitor_key = "" if text_only or not query or payload.query_vector is not None else visitor_embedding_key(request)
             vector = None
             notice = ""
+            notice_code = ""
             if text_only or not query:
                 pass
             elif cg.compatible_embeddings(release, story, runtime.embedding_status(story)):
@@ -596,8 +617,8 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                                                     ("cg", release.revision), payload.offset)
                         else:
                             vector = runtime.embed_query(release.embedding, query)
-                    except (ValueError, EmbeddingError):
-                        notice = "CG 语义检索暂不可用，已显示关键词结果。请检查语义搜索密钥与模型配置。"
+                    except (ValueError, EmbeddingError) as exc:
+                        notice, notice_code = semantic_fallback_notice(exc, visitor_key, cg_mode=True)
                 else:
                     notice = "当前使用关键词检索。配置现有语义搜索密钥可按描述匹配画面。"
             else:
@@ -607,12 +628,15 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                 rows, truncated = cg.search(release, query, vector, linked_story, snapshot, **filters)
             except (OSError, sqlite3.DatabaseError):
                 raise HTTPException(503, "CG 索引暂不可用，请稍后再试") from None
-            return {
+            result = {
                 "cg_revision": release.revision, "snapshot": snapshot,
                 "results": rows[payload.offset:payload.offset + payload.limit], "total": len(rows),
                 "truncated": truncated, "elapsed_ms": round((time.monotonic() - start) * 1000),
                 "notice": notice, "search_mode": "hybrid" if vector is not None else "text",
             }
+            if notice_code:
+                result["notice_code"] = notice_code
+            return result
         finally:
             app.state.search_slots.release()
 
@@ -697,6 +721,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             from .search import lexical_search, matching_missions
             matched_missions = matching_missions(path, query, payload.filters, limit=5) if (query and payload.offset == 0) else []
             notice = ""
+            notice_code = ""
             search_mode = "text"
             hybrid = payload.mode == "hybrid" and bool(query)
             if hybrid and payload.query_vector is None and not visitor_key and not allow_site_embedding(user):
@@ -705,10 +730,13 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             ready = hybrid and runtime.embedding_status(path)["index_ready"]
 
             def page(rows, truncated):
-                return {"results": rows[payload.offset:payload.offset + payload.limit],
-                        "matched_missions": matched_missions, "total": len(rows), "truncated": truncated,
-                        "search_mode": search_mode, "notice": notice, "snapshot": snapshot,
-                        "elapsed_ms": round((time.monotonic() - start) * 1000)}
+                result = {"results": rows[payload.offset:payload.offset + payload.limit],
+                          "matched_missions": matched_missions, "total": len(rows), "truncated": truncated,
+                          "search_mode": search_mode, "notice": notice, "snapshot": snapshot,
+                          "elapsed_ms": round((time.monotonic() - start) * 1000)}
+                if notice_code:
+                    result["notice_code"] = notice_code
+                return result
 
             # Never cache a provider request, credentials or a degraded hybrid response.
             cache_key = None
@@ -734,8 +762,8 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                             raise EmbeddingError("缺少访客查询向量")
                         semantic = runtime.semantic_search(path, query, payload.filters, limit=500, query_vector=vector)
                         search_mode = "hybrid"
-                    except Exception:
-                        notice = "语义搜索暂不可用，已显示文字搜索结果。请检查语义搜索密钥与模型配置。"
+                    except Exception as exc:
+                        notice, notice_code = semantic_fallback_notice(exc, visitor_key, cg_mode=False)
                 else:
                     notice = "语义索引尚未就绪或模型配置不匹配，当前使用文字搜索。"
             if not semantic:

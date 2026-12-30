@@ -820,8 +820,9 @@ class Runtime:
             }
             try:
                 vector = embed([query], visitor_config, visitor_key, query=True, max_attempts=2)[0]
-            except Exception:
-                raise EmbeddingError("访客语义请求失败，请检查硅基流动密钥、网络或模型权限") from None
+            except Exception as exc:
+                status_code = exc.status_code if isinstance(exc, EmbeddingError) else None
+                raise EmbeddingError("访客语义请求失败，请检查硅基流动密钥、网络或模型权限", status_code=status_code) from None
         else:
             if not self.settings.key():
                 raise EmbeddingError("请配置自己的语义搜索密钥")

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSemanticSearchClient, indexReady, loadVisitorEndpoint, loadVisitorKey, normalizeVisitorEndpoint, normalizeVisitorKey, saveVisitorEndpoint, saveVisitorKey, serverKeyReady, SILICONFLOW_EMBEDDINGS_URL, validateQueryVector, VISITOR_ENDPOINT_STORAGE, VISITOR_KEY_STORAGE } from '../src/semantic.ts';
+import { createSemanticSearchClient, indexReady, isLegacySiliconFlowKey, isSiliconFlowEndpoint, loadVisitorEndpoint, loadVisitorKey, normalizeVisitorEndpoint, normalizeVisitorKey, saveVisitorEndpoint, saveVisitorKey, serverKeyReady, SILICONFLOW_EMBEDDINGS_URL, SiliconFlowAuthError, validateQueryVector, VISITOR_ENDPOINT_STORAGE, VISITOR_KEY_STORAGE } from '../src/semantic.ts';
 import type { SemanticContext } from '../src/semantic.ts';
 import { searchRequest, semanticSearchRequest } from '../src/api.ts';
 
@@ -206,4 +206,15 @@ test('custom compatible endpoint normalizes /embeddings and never falls back to 
 
   const failing = createSemanticSearchClient(async () => new Response('{}', { status: 401 }));
   await assert.rejects(failing.prepare('旅途', 'custom-key', context(), 'https://api.example.com/v1'), /直连自定义接口失败/);
+
+  const sfFailing = createSemanticSearchClient(async () => new Response('{}', { status: 401 }));
+  await assert.rejects(
+    sfFailing.prepare('旅途', 'sk-legacy-key', context(), 'https://api.siliconflow.cn/v1'),
+    err => err instanceof SiliconFlowAuthError && err.status === 401,
+  );
+  assert.equal(isLegacySiliconFlowKey('sk-old-key'), true);
+  assert.equal(isLegacySiliconFlowKey('pk-new-key'), false);
+  assert.equal(isSiliconFlowEndpoint(''), true);
+  assert.equal(isSiliconFlowEndpoint('https://api.siliconflow.cn/v1/embeddings'), true);
+  assert.equal(isSiliconFlowEndpoint('https://api.example.com/v1/embeddings'), false);
 });

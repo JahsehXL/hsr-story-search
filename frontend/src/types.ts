@@ -115,6 +115,7 @@ export interface SearchResponse {
   truncated?: boolean;
   search_mode: string;
   notice?: string;
+  notice_code?: string;
   elapsed_ms: number;
   snapshot: string;
 }
@@ -175,6 +176,7 @@ export interface CgSearchResponse {
   truncated: boolean;
   elapsed_ms: number;
   notice: string;
+  notice_code?: string;
   search_mode: 'hybrid' | 'text';
 }
 export interface Mission {

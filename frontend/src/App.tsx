@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { downloadJson, post, request, searchRequest, semanticSearchRequest } from './api';
-import { createSemanticSearchClient, indexReady, loadVisitorEndpoint, loadVisitorKey, saveVisitorEndpoint, saveVisitorKey, serverKeyReady, VISITOR_ENDPOINT_STORAGE, VISITOR_KEY_STORAGE } from './semantic';
+import { createSemanticSearchClient, indexReady, isLegacySiliconFlowKey, loadVisitorEndpoint, loadVisitorKey, saveVisitorEndpoint, saveVisitorKey, serverKeyReady, SILICONFLOW_KEY_INVALID_CODE, SiliconFlowAuthError, VISITOR_ENDPOINT_STORAGE, VISITOR_KEY_STORAGE } from './semantic';
 import type { PreparedSemanticQuery, SemanticContext } from './semantic';
 import Reader from './Reader';
 import AiAccess from './AiAccess';
@@ -499,6 +499,7 @@ export default function App() {
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [showVisitorKey, setShowVisitorKey] = useState(false);
+  const [showKeyExpiredNotice, setShowKeyExpiredNotice] = useState(false);
   const [showAiAccess, setShowAiAccess] = useState(false);
   const [showModeHelp, setShowModeHelp] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
@@ -693,18 +694,27 @@ export default function App() {
       try {
         let prepared: PreparedSemanticQuery = {};
         let fallbackNotice = '';
+        let authInvalid = false;
         if (status.cg.semantic_ready && searchQuery) {
           const embedding = status.cg.embedding || status.embedding;
           try {
             prepared = await semanticClient.current.prepare(searchQuery, visitorKey, { snapshot, embedding }, visitorEndpoint);
-          } catch {
-            fallbackNotice = '语义服务暂不可用，已改用关键词匹配。请检查密钥或自定义接口。';
+          } catch (prepError) {
+            if (prepError instanceof SiliconFlowAuthError) {
+              authInvalid = true;
+              fallbackNotice = '硅基流动 API 密钥鉴权失败，已自动改用关键词匹配。';
+            } else {
+              fallbackNotice = '语义服务暂不可用，已改用关键词匹配。请检查密钥或自定义接口。';
+            }
           }
         }
         if (signal.aborted) return;
         const page = await semanticSearchRequest<CgSearchResponse>('cg/search',
           cgSearchPayload(searchQuery, searchFilters, offset, snapshot, revision), prepared, signal);
         if (signal.aborted) return;
+        if (offset === 0 && (authInvalid || page.notice_code === SILICONFLOW_KEY_INVALID_CODE)) {
+          setShowKeyExpiredNotice(true);
+        }
         const data = {
           ...page,
           notice: (page.search_mode === 'text' ? fallbackNotice : '') || page.notice,
@@ -745,6 +755,9 @@ export default function App() {
       if (signal.aborted) return;
       const data = await searchRequest<SearchResponse>({ ...criteria, limit: 30, offset, snapshot: offset > 0 ? response?.snapshot : semanticContext?.snapshot || undefined }, prepared, signal);
       if (signal.aborted) return;
+      if (offset === 0 && data.notice_code === SILICONFLOW_KEY_INVALID_CODE) {
+        setShowKeyExpiredNotice(true);
+      }
       setSearchedQuery(criteria.query);
       setResponse(old => offset > 0 && old ? { ...data, matched_missions: old.matched_missions, results: [...old.results, ...data.results] } : data);
       if (offset === 0) {
@@ -755,7 +768,12 @@ export default function App() {
           history.replaceState(null, '', buildSearchHash(criteria));
         }
       }
-    } catch (err) { if (!signal.aborted) setSearchError(errorText(err)); }
+    } catch (err) {
+      if (!signal.aborted) {
+        if (offset === 0 && err instanceof SiliconFlowAuthError) setShowKeyExpiredNotice(true);
+        setSearchError(errorText(err));
+      }
+    }
     finally { if (!signal.aborted) cancelResults('search'); }
   }, [cgFilters, filters, mode, response?.snapshot, status, visitorKey, visitorEndpoint, clearReader, beginResults, cancelResults]);
 
@@ -1292,6 +1310,32 @@ export default function App() {
       </div>
     </Modal>}
     {showVisitorKey && <Modal title="配置语义搜索密钥" close={() => setShowVisitorKey(false)}><VisitorKeyForm initialKey={visitorKey} initialEndpoint={visitorEndpoint} model={(cgMode ? cgEmbedding : status.embedding).index_model || 'BAAI/bge-m3'} save={updateVisitorKey} clear={() => updateVisitorKey('', '')} /></Modal>}
+    {showKeyExpiredNotice && <Modal title="硅基流动 API 密钥失效提醒" close={() => setShowKeyExpiredNotice(false)}>
+      <div className="key-expired-modal">
+        <div className="key-expired-banner">
+          {isLegacySiliconFlowKey(visitorKey)
+            ? <p><strong>检测到你正在使用硅基流动旧版（<code>sk-</code> 开头）API 密钥</strong>，本次语义搜索鉴权失败（已自动改为关键词结果）。硅基流动 2026 年 12 月 9 日 20:00 前创建的旧版密钥将于 <strong>2027 年 1 月 1 日 00:00</strong> 起正式失效。</p>
+            : <p><strong>当前硅基流动 API 密钥鉴权失败</strong>（本次已自动改为关键词结果）。如果你仍在使用 2026 年 12 月 9 日前创建的旧版密钥（<strong>2027 年 1 月 1 日</strong>起失效），或密钥已过期 / 填写有误，请按下方步骤更换。</p>}
+        </div>
+        <div className="key-expired-steps">
+          <h4>怎么更换新密钥</h4>
+          <ol>
+            <li>打开 <a href="https://cloud.siliconflow.cn/me/account/ak" target="_blank" rel="noreferrer">硅基流动 API 密钥管理页 ↗</a> 并登录账号。</li>
+            <li>点击「新建 API 密钥」，复制新生成的密钥。</li>
+            <li>点击下方「立即更换密钥」，粘贴替换原有密钥并保存。</li>
+            <li>如同时在 AI 客户端配置了 MCP，请同步更新请求头 <code>X-HSR-Embedding-Key</code>（或点「✦ AI 接入」重新复制提示词）。</li>
+          </ol>
+        </div>
+        <div className="key-expired-links">
+          <a href="https://api-docs.siliconflow.cn/docs/release-notes/overview" target="_blank" rel="noreferrer">硅基流动官方公告 ↗</a>
+          <a href="https://jahsehxx.dpdns.org/posts/siliconflow-api-key-guide/" target="_blank" rel="noreferrer">获取硅基流动密钥教程 ↗</a>
+        </div>
+        <div className="key-expired-actions">
+          <button type="button" className="primary" onClick={() => { setShowKeyExpiredNotice(false); setShowVisitorKey(true); }}>立即更换密钥</button>
+          <button type="button" className="secondary" onClick={() => setShowKeyExpiredNotice(false)}>先用关键词</button>
+        </div>
+      </div>
+    </Modal>}
     {showFeedback && <Modal title="意见反馈" close={() => setShowFeedback(false)}>
       <FeedbackModal
         full={Boolean(status.feedback?.full)}

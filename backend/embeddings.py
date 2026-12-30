@@ -9,7 +9,9 @@ import httpx
 
 
 class EmbeddingError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def embed(texts: list[str], settings: dict, key: str, query: bool = False, consume: Callable[[], None] | None = None, checkpoint: Callable[[], None] | None = None, max_attempts: int = 5) -> list[list[float]]:
@@ -40,7 +42,7 @@ def embed(texts: list[str], settings: dict, key: str, query: bool = False, consu
                 continue
             if response.status_code == 429 or response.status_code >= 500:
                 if attempt + 1 == max_attempts:
-                    raise EmbeddingError(f"嵌入 API 暂时不可用，HTTP {response.status_code}")
+                    raise EmbeddingError(f"嵌入 API 暂时不可用，HTTP {response.status_code}", status_code=response.status_code)
                 try:
                     delay = min(30, max(1, float(response.headers.get("Retry-After", 2 ** attempt))))
                 except ValueError:
@@ -48,7 +50,10 @@ def embed(texts: list[str], settings: dict, key: str, query: bool = False, consu
                 _wait(delay, checkpoint)
                 continue
             if not response.is_success:
-                raise EmbeddingError(f"嵌入 API 请求失败，HTTP {response.status_code}，请检查模型、权限和参数")
+                raise EmbeddingError(
+                    f"嵌入 API 请求失败，HTTP {response.status_code}，请检查模型、权限和参数",
+                    status_code=response.status_code,
+                )
             try:
                 data = response.json()["data"]
                 if len(data) != len(texts):
