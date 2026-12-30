@@ -49,11 +49,15 @@ def test_discovery_endpoints_and_openapi_isolation(rich_public_app):
         assert "mode=text" in llms.text
         assert "BAAI/bge-m3" in llms.text
         assert "api.siliconflow.cn" in llms.text
+        assert "X-HSR-Embedding-Key" in llms.text
         assert "X-Embedding-Key" in llms.text
         assert "query_vector" in llms.text
         assert "60 次/分钟" in llms.text
         assert "120 次/分钟" in llms.text
         assert "/api/v1/search" in llms.text
+        assert "/api/v1/cg/search" in llms.text
+        assert "/api/v1/cg/frames/{video_id}" in llms.text
+        assert "/api/v1/cg/images/{cg_revision}/{image_key}" in llms.text
         assert "/api/v1/missions/{mission_id}/context" in llms.text
         assert "/m/{mission_id}" in llms.text
 

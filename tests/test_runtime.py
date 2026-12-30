@@ -173,7 +173,7 @@ class RuntimeTests(unittest.TestCase):
 
 
 class AuthTests(unittest.TestCase):
-    def test_keyword_and_hybrid_fallback_require_explicit_fuzzy_mode(self):
+    def test_keyword_and_hybrid_fallback_reject_fuzzy_mode(self):
         from backend.data import search_tokens
 
         with tempfile.TemporaryDirectory() as directory:
@@ -191,10 +191,8 @@ class AuthTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual(response.json()["results"], [])
                     self.assertEqual(response.json()["search_mode"], "text")
-                approximate = client.post("/api/v1/search", json={"query": "回到列午", "mode": "fuzzy"})
-                self.assertEqual(approximate.status_code, 200)
-                self.assertEqual(approximate.json()["search_mode"], "fuzzy")
-                self.assertEqual(approximate.json()["results"][0]["match_type"], "fuzzy")
+                rejected = client.post("/api/v1/search", json={"query": "回到列午", "mode": "fuzzy"})
+                self.assertEqual(rejected.status_code, 400)
                 exact = client.post("/api/v1/search", json={"query": "回到列车", "mode": "text"})
                 self.assertEqual(exact.json()["results"][0]["match_type"], "exact")
 

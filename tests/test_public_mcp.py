@@ -41,9 +41,12 @@ def init(c):
         },
     )
     assert r.status_code == 200, r.text
-    assert r.json()["result"]["capabilities"]["tools"] is not None
+    result = r.json()["result"]
+    assert result["capabilities"]["tools"] is not None
+    assert "安全输入框" in result["instructions"] and "X-HSR-Embedding-Key" in result["instructions"]
+    assert "mode=text" in result["instructions"] and "search_cg" in result["instructions"]
     c.headers["mcp-session-id"] = r.headers["mcp-session-id"]
-    c.headers["mcp-protocol-version"] = r.json()["result"]["protocolVersion"]
+    c.headers["mcp-protocol-version"] = result["protocolVersion"]
     assert rpc(c, "notifications/initialized", num=None).status_code == 202
 
 
@@ -59,6 +62,10 @@ def test_mcp_tools(public, tmp_path):
     c = public
     guide = c.get("/mcp-guide")
     assert guide.status_code == 200
+    assert c.get("/api/v1/status").json()["mcp_enabled"] is True
+    for page in (guide.text, c.get("/llms.txt").text):
+        assert all(field in page for field in ("X-HSR-Embedding-Key", "query_vector", "search_mode", "mode=text", "安全输入框"))
+    assert "AI 接入" in guide.text and "不长期保存密钥" in guide.text
     assert "default-src 'none'" in guide.headers["content-security-policy"]
     assert 'rel="canonical"' in guide.text
     assert c.get("/browse/").status_code == 200
@@ -73,8 +80,17 @@ def test_mcp_tools(public, tmp_path):
         "get_context",
         "search_character",
         "get_random_dialogue",
+        "search_cg",
+        "get_cg_context",
+        "get_cg_frames",
+        "get_cg_story",
     }
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    for tool in tools:
+        if tool["name"] in {"search_story", "search_cg"}:
+            fields = tool["inputSchema"]["properties"]
+            assert fields["mode"]["default"] == "auto" and "query_vector" in fields
+            assert not ({"key", "api_key", "visitor_key"} & fields.keys())
     result = call(c, "search_story", query="生命因何而沉睡")
     assert result["results"][0]["share_url"].startswith("https://story.example/tools/hsr/m/100")
     assert call(c, "get_context", mission_id="100", line_id="l3")["anchor_line_id"] == "l3"

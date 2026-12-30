@@ -295,8 +295,6 @@ class DataTests(unittest.TestCase):
         self.assertEqual((scene_hit["speaker"], scene_hit["sentence_id"], scene_hit["match_type"]), ("瓦尔特", "16", "exact"))
         self.assertTrue(lexical_search(first_db, "列车", {"character": "三月"}))
         self.assertEqual(lexical_search(first_db, "星穹列午"), [])
-        fuzzy = lexical_search(first_db, "星穹列午", allow_fuzzy=True)
-        self.assertEqual((fuzzy[0]["match_type"], fuzzy[0]["matched_field"], fuzzy[0]["text"]), ("fuzzy", "text", "欢迎来到星穹列车。"))
         self.assertEqual(lexical_search(first_db, "列车", {"world": "不存在"}), [])
         self.assertTrue(lexical_search(first_db, "列车", {"world": "匹诺康尼"}))
         self.assertEqual(lexical_search(first_db, '" OR * % _'), [])
@@ -321,9 +319,6 @@ class DataTests(unittest.TestCase):
                 conn.execute("INSERT INTO chunks_fts(rowid,terms) VALUES(?,?)", (row["id"], search_tokens(row["input_text"])))
         self.assertEqual(lexical_search(first_db, "", {"mission_id": "unlinked"}), [])
         self.assertEqual(lexical_search(first_db, "星穹列车 休息")[0]["text"], "欢迎来到星穹列车。")
-        typo_hits = lexical_search(first_db, "星穹列午", allow_fuzzy=True)
-        self.assertEqual((typo_hits[0]["text"], typo_hits[0]["matched_field"]), ("欢迎来到星穹列车。", "text"))
-        self.assertFalse(any(item["text"] == "我选择离开。" for item in typo_hits))
 
     def test_metadata_fill_preserves_embedding_inputs(self):
         self.write("ExcelOutput/MainMission.json", [{"MainMissionID": 1, "Type": "Main"}])
@@ -381,17 +376,13 @@ class DataTests(unittest.TestCase):
         self.assertEqual([item["version"] for item in lexical_search(rich_db, "星穹列车")], ["4.7", "1.0"])
         self.assertEqual(lexical_search(rich_db, "", {"version": "4.7"})[0]["mission_id"], "1054701")
         self.assertEqual(lexical_search(rich_db, "星期日和知更鸟关于笼中鸟的争论")[0]["mission_id"], "1054701")
-        f_hit = lexical_search(rich_db, "恐怖片才会出现的幕后黑手", allow_fuzzy=True)[0]
-        self.assertEqual((f_hit["speaker"], f_hit["match_type"], f_hit["branch"]), ("三月七", "fuzzy", "stay"))
-        for q, use_fuzzy in (
-            ("三月七让丹恒用出隐藏的力量", True),
-            ("三月七给丹恒说用出隐藏实力", False),
-            ("三月七给丹恒说用出隐藏实力", True),
-            ("三月七 丹恒 隐藏实力", False),
+        for q in (
+            "三月七给丹恒说用出隐藏实力",
+            "三月七 丹恒 隐藏实力",
         ):
-            v_hit = lexical_search(rich_db, q, allow_fuzzy=use_fuzzy)[0]
+            v_hit = lexical_search(rich_db, q)[0]
             self.assertEqual((v_hit["mission_id"], v_hit["script"], v_hit["sentence_id"]), (mission_id, v_script, "201110601"), q)
-        self.assertFalse(any(item["sentence_id"] == "157010103" for item in lexical_search(rich_db, "三月七给丹恒说用出隐藏实力", allow_fuzzy=True)))
+        self.assertFalse(any(item["sentence_id"] == "157010103" for item in lexical_search(rich_db, "三月七给丹恒说用出隐藏实力")))
         v_detail = get_mission(rich_db, mission_id, line_id=v_hit["line_id"])
         found = next(i for i, line in enumerate(v_detail["lines"]) if line["id"] == v_hit["line_id"])
         self.assertEqual(v_detail["lines"][found + 1]["text"], texts["201110602"])
@@ -405,7 +396,7 @@ class DataTests(unittest.TestCase):
         self.assertEqual(set(_extract_content_terms("三月七给丹恒说用出隐藏实力")), {"三月七", "丹恒", "隐藏", "实力"})
         self.assertEqual(set(_extract_content_terms("三月七给丹恒说隐藏实力")), {"三月七", "丹恒", "隐藏", "实力"})
         self.assertEqual(set(_extract_content_terms("丹恒与景元在幽囚狱交谈")), {"丹恒", "景元", "幽囚狱"})
-        self.assertEqual(_score_fields("三月七给丹恒说用出隐藏实力", {"text": "丹恒……", "speaker": "三月七"}, allow_fuzzy=True)[0], 0.0)
+        self.assertEqual(_score_fields("三月七给丹恒说用出隐藏实力", {"text": "丹恒……", "speaker": "三月七"})[0], 0.0)
         consecutive_lines = {"text": "演出告一段落。\n被贪饕咬掉的脑袋。"}
         self.assertNotEqual(_score_fields("告一段落被贪饕", consecutive_lines)[1], "exact")
         self.assertEqual(_score_fields("被贪饕，咬掉", consecutive_lines)[1], "exact")

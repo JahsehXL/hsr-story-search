@@ -95,12 +95,11 @@ def test_search_pages_preserve_order_and_isolate_criteria(public_app):
         assert not page(offset=2)["results"]
         assert lookup.call_count == 1
         assert page(filters={"character": "三月七"})["total"] == 1
-        page(mode="fuzzy")
         page(query="列车")
-        assert lookup.call_count == 4
+        assert lookup.call_count == 3
         with patch.object(runtime, "active_path", return_value=(path, "a" * 24)):
             assert page()["snapshot"] == "a" * 24
-        assert lookup.call_count == 5
+        assert lookup.call_count == 4
 
 
 def test_hybrid_pages_require_valid_vector_and_success(public_app):
@@ -246,7 +245,7 @@ def test_visitor_key_provider_sanitization_and_isolation(public_app, caplog):
         assert runtime.usage == {}
 
 
-def test_server_key_fallback_and_index_completeness(public_app):
+def test_server_key_reserved_for_admin_and_index_completeness(public_app):
     runtime = public_app.state.runtime
     runtime.settings.update({"embedding": {"api_key": "server-test-key"}})
 
@@ -256,6 +255,11 @@ def test_server_key_fallback_and_index_completeness(public_app):
         return [[1., 0., 0.]]
 
     with TestClient(public_app, base_url="https://story.example") as client, patch("backend.runtime.embed", side_effect=fake) as embedding:
+        assert client.get("/api/v1/status").json()["embedding"]["server_key_ready"] is False
+        assert client.get("/api/v1/search", params={"q": "列车", "mode": "hybrid"}).json()["search_mode"] == "text"
+        assert client.post("/api/v1/search", json={"query": "列车", "mode": "hybrid"}).json()["search_mode"] == "text"
+        embedding.assert_not_called()
+        client.post("/api/v1/auth/login", json={"admin": True, "code": "private-test-admin-code"}).raise_for_status()
         for _ in range(2):
             response = client.post("/api/v1/search", json={"query": "列车", "mode": "hybrid"})
             assert response.json()["search_mode"] == "hybrid"
@@ -276,7 +280,7 @@ def test_search_collapses_mirrored_scripts_and_preserves_strong_semantic_rank(pu
     other = {**hit, "chunk_id": 3, "script": "Story/Mission/1020201/Story102020118.json", "line_id": "other-line"}
     with TestClient(public_app, base_url="https://story.example") as client:
         with patch("backend.search.lexical_search", return_value=[hit, mirror, other]):
-            res = client.post("/api/v1/search", json={"query": "恐怖片", "mode": "fuzzy"})
+            res = client.post("/api/v1/search", json={"query": "恐怖片", "mode": "text"})
             assert res.status_code == 200
             assert [result["line_id"] for result in res.json()["results"]] == ["act-line", "other-line"]
 

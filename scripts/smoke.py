@@ -53,9 +53,9 @@ def main() -> None:
         call("admin/settings", expected=403)
     catalog = call("catalog")
     assert catalog["worlds"], "World catalog is empty"
-    for query in ("星穹列车", "老杨", "星穹列午", "长日入夜行"):
-        result = call("search", {"query": query, "filters": {}, "mode": "fuzzy" if query == "星穹列午" else "text", "limit": 5})
-        assert result["results"], "Expected a lexical/alias/fuzzy/name match"
+    for query in ("星穹列车", "老杨", "长日入夜行"):
+        result = call("search", {"query": query, "filters": {}, "mode": "text", "limit": 5})
+        assert result["results"], "Expected a lexical/alias/name match"
         first = result["results"][0]
         detail = call("missions/" + first["mission_id"] + "?line_id=" + first["line_id"])
         assert detail["mission"] and detail["lines"]

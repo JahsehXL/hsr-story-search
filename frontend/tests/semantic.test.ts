@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSemanticSearchClient, indexReady, loadVisitorEndpoint, loadVisitorKey, normalizeVisitorEndpoint, normalizeVisitorKey, saveVisitorEndpoint, saveVisitorKey, serverKeyReady, SILICONFLOW_EMBEDDINGS_URL, validateQueryVector, VISITOR_ENDPOINT_STORAGE, VISITOR_KEY_STORAGE } from '../src/semantic.ts';
 import type { SemanticContext } from '../src/semantic.ts';
-import { searchRequest } from '../src/api.ts';
+import { searchRequest, semanticSearchRequest } from '../src/api.ts';
 
 function context(): SemanticContext {
   return {
@@ -144,6 +144,14 @@ test('searchRequest routes direct vectors, proxy headers, redaction, and abort s
       return new Response(JSON.stringify({ total: 1 }));
     };
     assert.deepEqual(await searchRequest({ query: '旅途', mode: 'hybrid' }, { queryVector: [1, 0, 0] }), { total: 1 });
+
+    globalThis.fetch = async (url, options) => {
+      assert.equal(url, 'https://story.example/tools/hsr/api/v1/cg/search');
+      assert.equal(new Headers(options?.headers).get('X-Embedding-Key'), 'visitor-test-key');
+      assert.deepEqual(JSON.parse(String(options?.body)), { query: '烟花', cg_revision: 'cg-a', offset: 24 });
+      return new Response(JSON.stringify({ total: 1 }));
+    };
+    assert.deepEqual(await semanticSearchRequest('cg/search', { query: '烟花', cg_revision: 'cg-a', offset: 24 }, { fallbackKey: 'visitor-test-key' }), { total: 1 });
 
     Object.defineProperty(globalThis, 'document', { configurable: true, value: { baseURI: 'https://story.example/' } });
     globalThis.fetch = async (url, options) => {

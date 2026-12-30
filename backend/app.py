@@ -11,6 +11,7 @@ import os
 import posixpath
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -28,6 +29,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from .cloudflare_access import AccessDenied, AccessVerifier
+from . import cg_search as cg
 from .embeddings import EmbeddingError, embed
 from .feedback import FeedbackFullError, FeedbackRateLimitError, MAX_ATTACHMENT_BYTES
 from .public_ai import (
@@ -42,7 +44,7 @@ from .public_ai import (
     render_search_markdown,
     render_search_html,
 )
-from .runtime import Runtime, SnapshotChangedError, db_connect
+from .runtime import Runtime, SnapshotChangedError, db_connect, read_info
 from .settings import atomic_json
 
 from . import __version__ as VERSION
@@ -64,6 +66,18 @@ class SearchRequest(BaseModel):
     limit: int = Field(default=30, ge=1, le=100)
     offset: int = Field(default=0, ge=0, le=1000)
     snapshot: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
+    query_vector: list[float] | None = Field(default=None, max_length=32768)
+
+
+class CGSearchRequest(BaseModel):
+    query: str = Field(default="", max_length=1000)
+    character: str = Field(default="", max_length=100)
+    version: str = Field(default="", max_length=50)
+    mission_id: str = Field(default="", max_length=200)
+    limit: int = Field(default=24, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=1000)
+    snapshot: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
+    cg_revision: str | None = Field(default=None, pattern="^" + cg.REVISION_PATTERN + "$")
     query_vector: list[float] | None = Field(default=None, max_length=32768)
 
 
@@ -225,6 +239,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     app.state.runtime = runtime
     app.state.search_slots = threading.BoundedSemaphore(8)
     search_pages = SearchPages()
+    visitor_page_vectors = SearchPages(capacity=64, ttl=300)
     public_openapi_cache: dict | None = None
 
     def limited(bucket: str, maximum: int):
@@ -249,8 +264,35 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         return bool(
             request.cookies.get("hsr_session")
             or request.headers.get("X-Embedding-Key")
+            or request.headers.get("X-HSR-Embedding-Key")
             or getattr(request.state, "cf_identity", None)
         )
+
+    def visitor_embedding_key(request: Request) -> str:
+        keys = request.headers.getlist("X-Embedding-Key") + request.headers.getlist("X-HSR-Embedding-Key")
+        if len(keys) > 1:
+            raise ValueError("请只提供一个访客嵌入密钥")
+        key = keys[0] if keys else ""
+        if len(key) > 4096 or any(character in key for character in ("\r", "\n")):
+            raise ValueError("访客嵌入密钥格式无效")
+        return key.strip()
+
+    def allow_site_embedding(user: dict) -> bool:
+        # MCP always runs as an anonymous reader, even with an admin cookie.
+        return not public_readonly or bool(user.get("admin"))
+
+    def visitor_vector(meta, query, key, request, user, index, offset):
+        if not key:
+            raise ValueError("缺少访客密钥")
+        # Retain only the vector and an opaque, process-local pagination key.
+        identity = [user["id"], request.headers.get("mcp-session-id", ""), key, index, query]
+        cache_id = hmac.digest(salt, json.dumps(identity).encode(), "sha256")
+        cached = visitor_page_vectors.get(cache_id) if offset else None
+        if cached:
+            return cached[0]
+        vector = runtime.embed_query(meta, query, key)
+        visitor_page_vectors.put(cache_id, vector, False)
+        return vector
 
     def set_public_cache(request: Request, response: Response, max_age: int, *, vary_accept: bool = False):
         if vary_accept:
@@ -351,6 +393,14 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             route = request.url.path
             public_routes = {"/api/v1/status", "/api/v1/health", "/api/v1/auth/login", "/api/v1/auth/bootstrap", "/api/v1/auth/logout"}
             public_query = public_readonly and (route in {"/api/v1/catalog", "/api/v1/characters", "/api/v1/search", "/api/v1/random", "/api/v1/feedback", "/api/v1/announcement", "/api/v1/openapi.json"} or route.startswith("/api/v1/missions/"))
+            public_query = public_query or public_readonly and (
+                request.method == "POST" and route == "/api/v1/cg/search"
+                or request.method == "GET" and (route == "/api/v1/cg/filters"
+                    or re.fullmatch(r"/api/v1/cg/frames/[a-zA-Z0-9_-]{1,128}", route))
+                or request.method == "GET" and re.fullmatch(
+                    f"/api/v1/cg/images/{cg.REVISION_PATTERN}/{cg.IMAGE_PATTERN}", route
+                ) is not None
+            )
             if route not in public_routes and not public_query:
                 current_session = session(request)
                 if not current_session:
@@ -460,7 +510,15 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         if mcp_http is not None:
             body += (f"\n## 剧情目录与 MCP\n\n[分类浏览]({public_prefix}browse/) · [接入指南]({public_prefix}mcp-guide)\n"
                      f"只读 MCP 端点 {public_prefix}mcp ，Streamable HTTP，无需密钥。可用 search_story、get_context、"
-                     "get_mission、search_character、get_catalog、get_random_dialogue。\n")
+                     "get_mission、search_character、get_catalog、get_random_dialogue。\n"
+                     "CG 取材可用 search_cg（可按 mission_id 反查）、get_cg_context、get_cg_frames、get_cg_story。\n"
+                     "search_story 查原句台词或明确关键词优先用 mode=text，记不清原话或搜不到时用 mode=auto；"
+                     "search_cg 按画面描述查 CG 时默认用 mode=auto，仅按条件筛选时不请求向量。"
+                     "混合语义优先采用客户端提供的真实 query_vector，其次使用请求头 X-HSR-Embedding-Key（个人硅基流动密钥，不加 Bearer），"
+                     "均无则自动退回关键词；看 search_mode 和 notice 核实实际模式。"
+                     "本站不长期保存密钥，辅助用户配置时切勿在后续回复中重复输出密钥；若用户希望最安全配置，引导其在客户端配置文件或安全输入框中自行填写。\n"
+                     f"没有 MCP 客户端时，可直接用 GET {public_prefix}api/v1/search?q=列车&context=2 查剧情，"
+                     f"或 POST {public_prefix}api/v1/cg/search 查 CG，JSON 示例：{{\"query\":\"直播 弹幕\",\"character\":\"桂乃芬\"}}。\n")
         res = PlainTextResponse(body, media_type="text/plain; charset=utf-8")
         set_public_cache(request, res, 300)
         return res
@@ -469,11 +527,109 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
     def status(request: Request):
         value = session(request)
         if not value and not public_readonly:
-            return {"mode": mode, "public_readonly": False, "authenticated": False, "admin": False, "data": {"ready": False, "stats": {}, "snapshot": ""}, "embedding": {"ready": False, "index_ready": False, "server_key_ready": False, "compatible": False, "model": "", "dimension": 0, "indexed": 0, "total": 0}, "jobs": [], "version": VERSION}
+            return {"mode": mode, "public_readonly": False, "authenticated": False, "admin": False, "data": {"ready": False, "stats": {}, "snapshot": ""}, "embedding": {"ready": False, "index_ready": False, "server_key_ready": False, "compatible": False, "model": "", "dimension": 0, "indexed": 0, "total": 0}, "cg": cg.unavailable_status(), "jobs": [], "version": VERSION}
         admin = bool(value and value["admin"])
         fb_summary = runtime.feedback.storage_summary()
         fb_public = fb_summary if admin else {"full": fb_summary["full"], "max_attachment_bytes": fb_summary["max_attachment_bytes"], "max_per_hour": fb_summary["max_per_hour"]}
-        return {"mode": mode, "public_readonly": public_readonly, "authenticated": True, "admin": admin, "data": runtime.status_data(), "embedding": runtime.embedding_status(), "feedback": fb_public, "jobs": runtime.public_jobs() if admin else [], "version": VERSION}
+        story, _ = runtime.active_path()
+        embedding_status = runtime.embedding_status(story)
+        if public_readonly and not admin:
+            embedding_status.update(server_key_ready=False, ready=False)
+        release = cg.active_release(runtime.root)
+        cg_status = release.status(cg.compatible_embeddings(release, story, embedding_status)) if release else cg.unavailable_status()
+        return {"mode": mode, "public_readonly": public_readonly, "mcp_enabled": mcp_http is not None, "authenticated": True, "admin": admin, "data": runtime.status_data(), "embedding": embedding_status, "cg": cg_status, "feedback": fb_public, "jobs": runtime.public_jobs() if admin else [], "version": VERSION}
+
+    def cg_source(cg_revision=None, snapshot=None):
+        release = cg.active_release(runtime.root)
+        if not release or not release.stats["frame_count"]:
+            raise HTTPException(503, "CG 索引尚未安装或暂不可用")
+        if cg_revision and cg_revision != release.revision:
+            raise HTTPException(409, "CG 索引已更新，请重新搜索")
+        story, current = runtime.active_path()
+        if snapshot and snapshot != current:
+            raise HTTPException(409, "剧情索引已更新，请重新搜索")
+        return release, story, current
+
+    @app.get("/api/v1/cg/filters", summary="获取当前 CG 角色、版本和剧情选项")
+    def cg_filters(user=Depends(reader)):
+        limited("mission:" + user["id"], mission_read_limit())
+        return cg.filter_options(*cg_source())
+
+    @app.get("/api/v1/cg/frames/{video_id}", summary="查看 CG 全片关键帧时间轴")
+    def cg_frames(video_id: str, cg_revision: str | None = None, snapshot: str | None = None, user=Depends(reader)):
+        limited("mission:" + user["id"], mission_read_limit())
+        release, story, current = cg_source(cg_revision, snapshot)
+        data = cg.timeline(release, video_id, story, current)
+        if data is None:
+            raise HTTPException(404, "未找到该 CG，请重新搜索")
+        return data
+
+    @app.post("/api/v1/cg/search", summary="按画面和动作搜索剧情 CG")
+    def cg_http_search(payload: CGSearchRequest, request: Request, user=Depends(reader)):
+        return search_cg(payload, request, user)
+
+    def search_cg(payload: CGSearchRequest, request: Request, user, *, text_only=False):
+        query = payload.query.strip()
+        filters = {key: getattr(payload, key).strip() for key in ("character", "version", "mission_id")}
+        if not query and not any(filters.values()):
+            raise ValueError("请输入记得的画面或动作")
+        limited("search:" + user["id"], runtime.settings.value["limits"]["search_per_minute"])
+        if not app.state.search_slots.acquire(timeout=5.0):
+            raise HTTPException(429, "搜索排队等待超时，请稍后重试", headers={"Retry-After": "2"})
+        start = time.monotonic()
+        try:
+            release, story, snapshot = cg_source(payload.cg_revision)
+            if filters["mission_id"] and payload.snapshot and payload.snapshot != snapshot:
+                raise HTTPException(409, "剧情索引已更新，请重新选择剧情")
+            visitor_key = "" if text_only or not query or payload.query_vector is not None else visitor_embedding_key(request)
+            vector = None
+            notice = ""
+            if text_only or not query:
+                pass
+            elif cg.compatible_embeddings(release, story, runtime.embedding_status(story)):
+                if payload.query_vector is not None:
+                    vector = runtime.validated_embedding_vector(payload.query_vector, release.embedding["dimension"])
+                elif visitor_key or (allow_site_embedding(user) and runtime.settings.key()):
+                    try:
+                        if visitor_key:
+                            vector = visitor_vector(release.embedding, query, visitor_key, request, user,
+                                                    ("cg", release.revision), payload.offset)
+                        else:
+                            vector = runtime.embed_query(release.embedding, query)
+                    except (ValueError, EmbeddingError):
+                        notice = "CG 语义检索暂不可用，已显示关键词结果。请检查语义搜索密钥与模型配置。"
+                else:
+                    notice = "当前使用关键词检索。配置现有语义搜索密钥可按描述匹配画面。"
+            else:
+                notice = "CG 语义索引尚未就绪或模型配置不匹配，当前使用关键词检索。"
+            linked_story = story if not payload.snapshot or payload.snapshot == snapshot else None
+            try:
+                rows, truncated = cg.search(release, query, vector, linked_story, snapshot, **filters)
+            except (OSError, sqlite3.DatabaseError):
+                raise HTTPException(503, "CG 索引暂不可用，请稍后再试") from None
+            return {
+                "cg_revision": release.revision, "snapshot": snapshot,
+                "results": rows[payload.offset:payload.offset + payload.limit], "total": len(rows),
+                "truncated": truncated, "elapsed_ms": round((time.monotonic() - start) * 1000),
+                "notice": notice, "search_mode": "hybrid" if vector is not None else "text",
+            }
+        finally:
+            app.state.search_slots.release()
+
+    @app.get("/api/v1/cg/images/{revision}/{image_key}", summary="读取 CG 命中截图")
+    def cg_image(revision: str, image_key: str, request: Request, user=Depends(reader)):
+        release = cg.active_release(runtime.root)
+        image = None
+        if release and release.revision == revision:
+            try:
+                image = cg.published_image(release, image_key)
+            except (OSError, sqlite3.DatabaseError):
+                pass
+        if image is None:
+            raise HTTPException(404, "CG 截图不存在或索引已更新")
+        response = FileResponse(image, media_type="image/webp")
+        set_public_cache(request, response, 300)
+        return response
 
     @app.post("/api/v1/auth/bootstrap")
     def bootstrap(payload: Bootstrap, request: Request, response: Response):
@@ -529,23 +685,23 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             has_filters = any(bool(v) for v in (payload.filters or {}).values())
             if not query and not has_filters:
                 raise ValueError("请输入搜索内容")
-            if payload.mode not in {"text", "hybrid", "fuzzy"}:
+            if payload.mode not in {"text", "hybrid"}:
                 raise ValueError("搜索模式无效")
             path, snapshot = runtime.active_path(payload.snapshot)
             if not path:
                 raise ValueError("请先导入剧情数据")
-            visitor_key = request.headers.get("X-Embedding-Key", "")
-            if len(visitor_key) > 4096 or any(character in visitor_key for character in ("\r", "\n")):
-                raise ValueError("访客嵌入密钥格式无效")
-            visitor_key = visitor_key.strip()
+            visitor_key = visitor_embedding_key(request) if payload.mode == "hybrid" and payload.query_vector is None else ""
             if payload.query_vector is not None:
                 runtime.validate_query_vector(path, payload.query_vector)
             from .data import performance_script_id, version_sort_key
             from .search import lexical_search, matching_missions
             matched_missions = matching_missions(path, query, payload.filters, limit=5) if (query and payload.offset == 0) else []
             notice = ""
-            search_mode = "fuzzy" if payload.mode == "fuzzy" else "text"
+            search_mode = "text"
             hybrid = payload.mode == "hybrid" and bool(query)
+            if hybrid and payload.query_vector is None and not visitor_key and not allow_site_embedding(user):
+                hybrid = False
+                notice = "未提供访客密钥或查询向量，已使用关键词搜索。"
             ready = hybrid and runtime.embedding_status(path)["index_ready"]
 
             def page(rows, truncated):
@@ -565,12 +721,18 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
                         search_mode = "hybrid"
                     return page(*cached)
 
-            lexical = lexical_search(path, query, payload.filters, limit=500, allow_fuzzy=payload.mode == "fuzzy")
+            lexical = lexical_search(path, query, payload.filters, limit=500)
             semantic = []
             if hybrid:
                 if ready:
                     try:
-                        semantic = runtime.semantic_search(path, query, payload.filters, limit=500, query_vector=payload.query_vector, visitor_key=visitor_key)
+                        vector = payload.query_vector
+                        if vector is None and visitor_key:
+                            vector = visitor_vector(read_info(path, "embedding", {}), query, visitor_key,
+                                                    request, user, ("story", snapshot), payload.offset)
+                        if vector is None and not allow_site_embedding(user):
+                            raise EmbeddingError("缺少访客查询向量")
+                        semantic = runtime.semantic_search(path, query, payload.filters, limit=500, query_vector=vector)
                         search_mode = "hybrid"
                     except Exception:
                         notice = "语义搜索暂不可用，已显示文字搜索结果。请检查语义搜索密钥与模型配置。"
@@ -637,13 +799,13 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
         finally:
             app.state.search_slots.release()
 
-    @app.get("/api/v1/search", summary="关键词或容错检索剧情（GET）")
+    @app.get("/api/v1/search", summary="关键词或混合语义检索剧情（GET）")
     def search_get(
         request: Request,
         response: Response,
         q: str = Query(default="", max_length=1000, description="搜索关键词、台词、任务名或角色外号"),
         query: str = Query(default="", max_length=1000, description="q 的别名"),
-        mode: Literal["text", "fuzzy", "hybrid"] = Query(default="text", description="检索模式，免密钥推荐 text 或 fuzzy"),
+        mode: Literal["text", "hybrid"] = Query(default="text", description="检索模式，免密钥推荐 text"),
         world: str | None = Query(default=None, max_length=200),
         version: str | None = Query(default=None, max_length=40),
         type: str | None = Query(default=None, max_length=40),
@@ -717,7 +879,7 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             response.headers["Vary"] = "Accept"
         return result
 
-    @app.post("/api/v1/search", summary="关键词、容错或混合语义检索剧情（POST）")
+    @app.post("/api/v1/search", summary="关键词或混合语义检索剧情（POST）")
     def search(payload: SearchRequest, request: Request, user=Depends(reader)):
         return execute_search(payload, request, user)
 
@@ -1091,7 +1253,8 @@ def create_app(data_dir: Path | str | None = None, mode: str = "local", bootstra
             from .public_mcp import register_mcp
             mcp_http = register_mcp(app, runtime, public_prefix, set_public_cache, limited, mission_read_limit,
                                     execute_search, load_mission_context, mission, random_story,
-                                    SearchRequest, RandomRequest)
+                                    SearchRequest, RandomRequest, cg_search_fn=search_cg,
+                                    cg_search_model=CGSearchRequest, cg_frames_fn=cg_frames)
 
     bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
     static = bundle_root / "frontend" / "dist"

@@ -1,4 +1,4 @@
-"""Keyword and typo-tolerant candidate retrieval over the dialogue dataset."""
+"""Keyword candidate retrieval over the dialogue dataset."""
 
 from __future__ import annotations
 
@@ -7,9 +7,6 @@ import re
 from collections import defaultdict
 from functools import lru_cache, partial
 from pathlib import Path
-
-from rapidfuzz.distance import LCSseq
-from rapidfuzz.fuzz import partial_ratio
 
 from .data import dialogue_origin, normalize_text, open_db, search_tokens, version_sort_key
 from .version_metadata import normalize_name
@@ -318,7 +315,7 @@ def random_dialogue(path: Path | str, filters: dict, recent_line_ids: list[str])
     return result
 
 
-def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filters: dict | None = None,
+def _results(conn, ids: list[int], query: str, filters: dict | None = None,
              *, scores_by_chunk: dict[int, tuple[float, str, str]] | None = None, scorer=None) -> list[dict]:
     if not ids:
         return []
@@ -333,7 +330,7 @@ def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filter
         FROM lines WHERE chunk_id IN ({placeholders}) ORDER BY chunk_id,position""", ids):
         lines_by_chunk[line["chunk_id"]].append(line)
     results = []
-    scorer = scorer or _Scorer(allow_fuzzy)
+    scorer = scorer or _Scorer()
     variants = expand_query(query) if query else [""]
     words_by_variant = {v: re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", v.lower()) for v in variants}
     content_by_variant = {variant: _extract_content_terms(variant) for variant in variants}
@@ -400,15 +397,6 @@ def _results(conn, ids: list[int], query: str, allow_fuzzy: bool = False, filter
     return [by_id[identifier] for identifier in ids if identifier in by_id]
 
 
-def _fuzzy_similarity(query: str, value: str) -> float:
-    if not query or not value:
-        return 0.0
-    sim = partial_ratio(query, value)
-    if len(value) < len(query):
-        sim *= len(value) / len(query)
-    return sim
-
-
 def _query_features(query: str):
     query = query.lower()
     words = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", query)
@@ -426,15 +414,15 @@ def _field_text(raw: str) -> tuple[str, str]:
 class _Scorer:
     """Share work between ranking, character checks and anchor selection for one query."""
 
-    def __init__(self, allow_fuzzy: bool):
-        self.fields = partial(_score_fields, allow_fuzzy=allow_fuzzy,
+    def __init__(self):
+        self.fields = partial(_score_fields,
                               features=lru_cache(64)(_query_features), prepare=lru_cache(4096)(_field_text))
-        self.line = lru_cache(8192)(partial(_score_line, allow_fuzzy=allow_fuzzy, score=self.fields))
+        self.line = lru_cache(8192)(partial(_score_line, score=self.fields))
 
 
-def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False, *,
+def _score_fields(query: str, fields: dict[str, str], *,
                   features=_query_features, prepare=_field_text) -> tuple[float, str, str]:
-    """Keep scene text ahead of names and avoid fuzzy matches on inherited metadata."""
+    """Keep scene text ahead of names and metadata."""
     best = (0.0, "keyword", "text")
     if not query:
         return best
@@ -459,13 +447,6 @@ def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False,
             candidate = (exact_weights[field] - 5.0, "exact", field)
         elif words and all(word in value or word in value_compact for word in words):
             candidate = (exact_weights[field] - 30.0, "keyword", field)
-        elif allow_fuzzy and field in {"text", "speaker", "mission"} and len(query) >= 3 and words:
-            similarity = max(_fuzzy_similarity(query, value), _fuzzy_similarity(query_compact, value_compact) if query_compact else 0.0)
-            # A single shared character is insufficient evidence for a fuzzy hit.
-            threshold = 65 if len(query) >= 4 else 75
-            if similarity < threshold:
-                continue
-            candidate = (similarity + {"text": 95, "speaker": 80, "mission": 45}[field], "fuzzy", field)
         else:
             continue
         if candidate[0] > best[0]:
@@ -481,7 +462,7 @@ def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False,
                 best = (195.0, "keyword", "mission")
             else:
                 best = (150.0, "keyword", "metadata")
-    if best[0] and best[1] != "fuzzy":
+    if best[0]:
         return best
     has_known_entity = len(words) >= 2 and any(term in KNOWN_ENTITIES for term in content_terms)
     if (len(words) == 1 and len(words[0]) >= 5) or has_known_entity:
@@ -507,21 +488,8 @@ def _score_fields(query: str, fields: dict[str, str], allow_fuzzy: bool = False,
     return best
 
 
-def _score_line(query: str, text: str, allow_fuzzy: bool, score) -> tuple[float, str, str]:
-    match = score(query, {"text": text})
-    if not allow_fuzzy or (match[0] > 0 and match[1] != "fuzzy"):
-        return match
-    compact_query = _compact(query)
-    if not re.fullmatch(r"[\u3400-\u9fff]{8,}", compact_query):
-        return match
-    compact_text = _compact(text)
-    query_pairs = list(zip(compact_query, compact_query[1:]))
-    text_pairs = list(zip(compact_text, compact_text[1:]))
-    coverage = LCSseq.similarity(query_pairs, text_pairs) / len(query_pairs)
-    if coverage >= 0.6:
-        # Reward multiple fragments in order within one line over a short partial match.
-        return (195.0 + 30.0 * coverage, "fuzzy", "text")
-    return match
+def _score_line(query: str, text: str, score) -> tuple[float, str, str]:
+    return score(query, {"text": text})
 
 
 def _relevance_tier(match_type: str, matched_field: str, score: float) -> int:
@@ -597,8 +565,7 @@ def matching_missions(path: Path | str, query: str, filters: dict | None = None,
         return results
 
 
-def lexical_search(path: Path | str, query: str, filters: dict | None = None, limit: int = 100,
-                   *, allow_fuzzy: bool = False) -> list[dict]:
+def lexical_search(path: Path | str, query: str, filters: dict | None = None, limit: int = 100) -> list[dict]:
     query = normalize_text(query)[:500]
     filters = filters or {}
     limit = max(1, min(limit, 500))
@@ -614,10 +581,10 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
                 CASE WHEN m.type='开拓任务' THEN 0 WHEN m.type='Gap' THEN 1 WHEN m.type='同行任务' THEN 2 WHEN m.type='支线任务' THEN 3 ELSE 4 END,
                 m.id DESC, c.id ASC LIMIT ?""", filter_args + [limit]).fetchall()
             ordered = [r[0] for r in rows]
-            return _results(conn, ordered, "", False, filters)
+            return _results(conn, ordered, "", filters)
     variants = expand_query(query)
     descriptions = [_scene_description(_extract_content_terms(variant)) for variant in variants]
-    scorer = _Scorer(allow_fuzzy)
+    scorer = _Scorer()
     expanded_chars = _expand_character_filter(filters)
     candidates: dict[int, tuple[float, str, str]] = {}
     versions_by_id: dict[int, tuple[int, int]] = {}
@@ -657,7 +624,7 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
             if not tokens:
                 continue
             bigrams = [token for token in tokens if len(token) >= 2][:16]
-            if len(bigrams) >= 2 and not allow_fuzzy:
+            if len(bigrams) >= 2:
                 and_expr = " AND ".join('"' + token.replace('"', '""') + '"' for token in bigrams)
                 and_rows = conn.execute(f"""SELECT c.id,bm25(chunks_fts) rank FROM chunks_fts
                     JOIN chunks c ON c.id=chunks_fts.rowid JOIN missions m ON m.id=c.mission_id
@@ -694,7 +661,7 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
                             for row in partial_rows:
                                 candidate_ids.add(row["id"])
                                 fts_ranks[row["id"]] = min(fts_ranks.get(row["id"], 0.0), float(row["rank"]))
-            or_tokens = bigrams if (len(bigrams) >= 2 and not allow_fuzzy) else tokens
+            or_tokens = bigrams if len(bigrams) >= 2 else tokens
             expression = " OR ".join('"' + token.replace('"', '""') + '"' for token in or_tokens)
             rows = conn.execute(f"""SELECT c.id,bm25(chunks_fts) rank FROM chunks_fts
                 JOIN chunks c ON c.id=chunks_fts.rowid JOIN missions m ON m.id=c.mission_id
@@ -714,17 +681,11 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
             body_text = row["body"] or ""
             fields = {"text": body_text, "speaker": row["speakers"] or "", "mission": row["name"], "metadata": row["world"] + " " + row["chapter"] + " " + (row["version"] or "")}
             score, match_type, matched_field = max((scorer.fields(variant, fields) for variant in variants), key=lambda value: value[0])
-            if not score and not allow_fuzzy:
+            if not score:
                 continue
             lines = body_text.split("\n")
             line_scores = (scorer.line(variant, line) for variant in variants for line in lines if line)
-            if allow_fuzzy:
-                line_match = max(line_scores, key=lambda value: value[0], default=(0.0, "keyword", "text"))
-                if line_match[0] > score:
-                    score, match_type, matched_field = line_match
-                strong_line = line_match[0] >= 265.0
-            else:
-                strong_line = any(value[0] >= 265.0 for value in line_scores)
+            strong_line = any(value[0] >= 265.0 for value in line_scores)
             if score > 0:
                 char_bonus = 0.0
                 if expanded_chars:
@@ -754,4 +715,4 @@ def lexical_search(path: Path | str, query: str, filters: dict | None = None, li
                 return (-tier, -ver_maj, -ver_min, -sc, identifier)
             return (-tier, -int(sc // 8), -ver_maj, -ver_min, -sc, identifier)
         ordered = sorted(candidates, key=_lex_sort_key)[:limit]
-        return _results(conn, ordered, query, allow_fuzzy, filters, scores_by_chunk=candidates, scorer=scorer)
+        return _results(conn, ordered, query, filters, scores_by_chunk=candidates, scorer=scorer)

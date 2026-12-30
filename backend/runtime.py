@@ -28,7 +28,7 @@ import httpx
 import sqlite_vec
 
 from .announcement import AnnouncementStore
-from .embeddings import embed
+from .embeddings import EmbeddingError, embed
 from .feedback import FeedbackStore
 from .settings import Settings, atomic_json, embedding_identity, embedding_signature, legacy_embedding_signature
 from .version_metadata import apply_versions
@@ -81,8 +81,11 @@ def connect(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path, factory=ClosingConnection)
 
 
-def db_connect(path: Path) -> sqlite3.Connection:
-    connection = connect(path)
+def db_connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
+    if readonly:
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, factory=ClosingConnection)
+    else:
+        connection = connect(path)
     connection.row_factory = sqlite3.Row
     connection.enable_load_extension(True)
     try:
@@ -151,6 +154,20 @@ class JobCancelled(Exception):
 
 class SnapshotChangedError(ValueError):
     pass
+
+
+def consume_embedding_call(path: Path, maximum: int) -> dict:
+    """Serialize the CLI and web server when reserving an embedding request."""
+    with contextlib.closing(sqlite3.connect(path.with_suffix(".lock"))) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        day = datetime.now(timezone.utc).date().isoformat()
+        usage = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        count = usage.get(day, 0)
+        if maximum and count >= maximum:
+            raise ValueError("已达到今日 API 请求上限，可在设置中调整")
+        usage = {day: count + 1}
+        atomic_json(path, usage)
+        return usage
 
 
 class Runtime:
@@ -347,13 +364,7 @@ class Runtime:
 
     def consume_api(self) -> None:
         with self.lock:
-            day = datetime.now(timezone.utc).date().isoformat()
-            count = self.usage.get(day, 0)
-            maximum = self.settings.value["limits"]["daily_api_calls"]
-            if maximum and count >= maximum:
-                raise ValueError("已达到今日 API 请求上限，可在设置中调整")
-            self.usage = {day: count + 1}
-            atomic_json(self.usage_path, self.usage)
+            self.usage = consume_embedding_call(self.usage_path, self.settings.value["limits"]["daily_api_calls"])
 
     def _save_jobs(self):
         with self.jobs_lock:
@@ -778,7 +789,10 @@ class Runtime:
 
     def validate_query_vector(self, path: Path, vector: list[float]) -> list[float]:
         metadata = read_info(path, "embedding", {})
-        dimension = int(metadata.get("dimension", 0))
+        return self.validated_embedding_vector(vector, int(metadata.get("dimension", 0)))
+
+    @staticmethod
+    def validated_embedding_vector(vector: list[float], dimension: int) -> list[float]:
         if not 1 <= dimension <= 32768 or len(vector) != dimension:
             raise ValueError("查询向量长度与索引维度不匹配")
         try:
@@ -791,12 +805,10 @@ class Runtime:
             raise ValueError("查询向量不能全部为零")
         return values
 
-    def semantic_search(self, path: Path, query: str, filters: dict, limit: int = 100, query_vector: list[float] | None = None, visitor_key: str = "") -> list[dict]:
+    def embed_query(self, meta: dict, query: str, visitor_key: str = "") -> list[float]:
         config = self.settings.public()
-        meta = read_info(path, "embedding", {})
-        if query_vector is not None:
-            vector = self.validate_query_vector(path, query_vector)
-        elif visitor_key:
+        dimension = int(meta.get("dimension", 0))
+        if visitor_key:
             identity = meta.get("identity") or {}
             visitor_config = {
                 "embedding": {
@@ -819,12 +831,17 @@ class Runtime:
                 vector = cached[1]
             else:
                 vector = embed([query], config, self.settings.key(), query=True, consume=self.consume_api)[0]
-                self.validate_query_vector(path, vector)
+                self.validated_embedding_vector(vector, dimension)
                 with self.lock:
                     if len(self.query_cache) >= 256:
                         self.query_cache.pop(next(iter(self.query_cache)))
                     self.query_cache[cache_key] = (time.monotonic() + 300, vector)
-        vector = self.validate_query_vector(path, vector)
+        return self.validated_embedding_vector(vector, dimension)
+
+    def semantic_search(self, path: Path, query: str, filters: dict, limit: int = 100, query_vector: list[float] | None = None, visitor_key: str = "") -> list[dict]:
+        meta = read_info(path, "embedding", {})
+        vector = (self.validate_query_vector(path, query_vector) if query_vector is not None
+                  else self.embed_query(meta, query, visitor_key))
         # Scaling preserves cosine similarity and safely fits every finite input into float32.
         scale = max(abs(value) for value in vector)
         vector = [value / scale for value in vector]
@@ -843,7 +860,7 @@ class Runtime:
             if not rows:
                 return []
             chunk_ids = [row["chunk_id"] for row in rows]
-            results = {item["chunk_id"]: item for item in _results(connection, chunk_ids, normalize_text(query), False, filters)}
+            results = {item["chunk_id"]: item for item in _results(connection, chunk_ids, normalize_text(query), filters)}
             if total_indexed <= 20:
                 output = []
                 for row in rows:

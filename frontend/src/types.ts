@@ -58,16 +58,18 @@ export interface Status {
   mode: 'local' | 'server';
   authenticated: boolean;
   public_readonly?: boolean;
+  mcp_enabled?: boolean;
   admin: boolean;
   version: string;
   data: { ready: boolean; snapshot: string; stats: Record<string, number | string> };
   embedding: { ready: boolean; index_ready?: boolean; server_key_ready?: boolean; compatible: boolean; model: string; dimension: number; indexed: number; total: number; index_model?: string; index_request_dimensions?: number; index_identity?: { model: string; dimension: number; query_prefix: string; document_prefix: string; extra_body: Record<string, unknown> } };
+  cg?: CgStatus;
   feedback?: Partial<FeedbackStorage>;
   jobs?: Job[];
 }
 
 export interface Filters { world: string; version: string; type: string; character: string }
-export type SearchMode = 'text' | 'hybrid' | 'fuzzy';
+export type SearchMode = 'text' | 'hybrid' | 'cg';
 export interface Catalog { worlds: string[]; versions: string[]; types: string[]; characters: string[]; total_characters?: number }
 export interface MatchedMission {
   mission_id: string;
@@ -101,6 +103,7 @@ export interface Result {
   script: string;
   branch: string;
   match_type: string;
+  cg_story_location?: CgStoryTarget['location'];
   kind?: string;
   matched_field?: 'text' | 'speaker' | 'mission' | 'metadata';
   score: number;
@@ -114,6 +117,65 @@ export interface SearchResponse {
   notice?: string;
   elapsed_ms: number;
   snapshot: string;
+}
+export interface CgStatus {
+  ready: boolean;
+  semantic_ready: boolean;
+  revision: string;
+  video_count: number;
+  frame_count: number;
+  embedding?: Status['embedding'];
+}
+export interface CgStoryTarget {
+  mission_id: string;
+  mission_name: string;
+  line_id: string;
+  script: string;
+  snapshot: string;
+  location?: 'caption' | 'context';
+}
+export interface CgHit {
+  image_key: string;
+  time_ms: number;
+  match_kind: 'frame' | 'action';
+  description: string;
+  people?: string[];
+  evidence_start_ms?: number | null;
+  evidence_end_ms?: number | null;
+  story_target?: CgStoryTarget | null;
+}
+export interface CgFilters { character: string; version: string; mission_id: string }
+export interface CgFilterOptions {
+  cg_revision: string;
+  snapshot: string;
+  characters: string[];
+  versions: string[];
+  missions: { mission_id: string; mission_name: string }[];
+}
+export interface CgTimeline {
+  cg_revision: string;
+  snapshot: string;
+  video_id: string;
+  filename: string;
+  version: string;
+  duration_ms: number;
+  frames: (CgHit & { people: string[]; caption: string })[];
+}
+export interface CgResult {
+  video_id: string;
+  filename: string;
+  version: string;
+  hits: CgHit[];
+}
+export interface CgSearchResponse {
+  cg_revision: string;
+  snapshot: string;
+  results: CgResult[];
+  total: number;
+  truncated: boolean;
+  elapsed_ms: number;
+  notice: string;
+  search_mode: 'hybrid' | 'text';
 }
 export interface Mission {
   order_notice?: string;

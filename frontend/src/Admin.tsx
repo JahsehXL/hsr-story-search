@@ -22,7 +22,7 @@ function formatStorageBytes(bytes: number | undefined) {
 
 const labels: Record<string, string> = {
   Main: '开拓任务', Branch: '冒险任务', Companion: '同行任务', Daily: '日常任务',
-  Interlude: '开拓续闻', Gap: '开拓续闻', exact: '原文命中', keyword: '关键词匹配', fuzzy: '错字容错',
+  Interlude: '开拓续闻', Gap: '开拓续闻', exact: '原文命中', keyword: '关键词匹配',
   semantic: '剧情相关', hybrid: '描述找剧情', text: '精准关键词', unknown: '版本待核实',
   queued: '等待中', running: '进行中', paused: '已暂停', completed: '已完成',
   failed: '失败', cancelled: '已取消', interrupted: '已中断', succeeded: '已完成',

@@ -39,6 +39,9 @@ PUBLIC_OPENAPI_PATHS = frozenset({
     "/api/v1/random",
     "/api/v1/missions/{identifier}",
     "/api/v1/missions/{identifier}/context",
+    "/api/v1/cg/search",
+    "/api/v1/cg/filters",
+    "/api/v1/cg/frames/{video_id}",
     "/api/v1/announcement",
     "/m/{identifier}",
 })
@@ -382,7 +385,7 @@ def render_search_markdown(result: dict[str, Any], *, query: str, prefix: str) -
     rows = result.get("results") or []
     lines.extend(["", "## 命中对白", ""])
     if not rows:
-        lines.append("（未找到匹配剧情，可尝试缩短关键词、切换 `mode=fuzzy` 或减少筛选条件）")
+        lines.append("（未找到匹配剧情，可尝试缩短关键词或减少筛选条件）")
     else:
         for idx, item in enumerate(rows, 1):
             origin = item.get("dialogue_origin")
@@ -625,26 +628,27 @@ def render_llms_txt(
     dim_note = f"{embedding_dimension} 维" if embedding_dimension else "与当前索引一致的维度"
     return f"""# 星轨档案 · StarRail Story Archive
 
-> 《崩坏：星穹铁道》中文剧情、台词、出处与版本检索服务（v{version}）。
+> 《崩坏：星穹铁道》中文剧情、台词、出处与剧情 CG 检索服务（v{version}）。
 > 本文件面向 AI Agent 与自动化工具，列出公开只读接口与推荐用法。
 
 ## 一次请求查原句和出处
 
 [试查「生命因何而沉睡」]({prefix}api/v1/search?q={quote("生命因何而沉睡")}&limit=3&context=2&format=markdown) · [OpenAPI]({prefix}api/v1/openapi.json)
 
-只支持网页阅读的工具可选 [HTML 结果]({prefix}api/v1/search?q={quote("生命因何而沉睡")}&limit=3&context=2&format=html)。用 GET 请求上面的搜索地址，把 q 换成原句中的几个关键词即可。无需登录、密钥、JavaScript 或额外请求头。context=2 会展开首条命中前后各两句，范围 0–10。JSON 调用可把 format 改为 json，读取 results[0].context、results[0].share_url 和 results[0].context_url。引用时保留 share_url 中的快照和行号。相关结果不一定是原句，请核对说话人、原文和分支。找不到时先缩短关键词，再试 mode=fuzzy。下一页使用 next_url。
+只支持网页阅读的工具可选 [HTML 结果]({prefix}api/v1/search?q={quote("生命因何而沉睡")}&limit=3&context=2&format=html)。用 GET 请求上面的搜索地址，把 q 换成原句中的几个关键词即可。无需登录、密钥、JavaScript 或额外请求头。context=2 会展开首条命中前后各两句，范围 0–10。JSON 调用可把 format 改为 json，读取 results[0].context、results[0].share_url 和 results[0].context_url。引用时保留 share_url 中的快照和行号。相关结果不一定是原句，请核对说话人、原文和分支。找不到时可先缩短关键词或拆成空格分词。下一页使用 next_url。
 
 ## 快速使用建议
 
-- **首选免密钥模式**：使用 `mode=text`（精准关键词，支持空格分词与常见角色外号如 `老杨`→`瓦尔特`、`萨姆`→`流萤`）或 `mode=fuzzy`（错字容错，需至少 3 字）。无需任何 API 密钥，延迟低且稳定。
-- **语义搜索模式（描述找剧情）**：当用户只记得模糊情节、需要按语义检索时，可按下方「语义搜索（`mode=hybrid`）配置指引」接入 `{model_name}` 向量接口；未提供向量或密钥时会自动降级为文字搜索。
+- **剧情查原句/明确关键词**：首选 `mode=text`（免密钥、速度快、准确度高，支持空格分词与常见角色外号如 `老杨`→`瓦尔特`、`萨姆`→`流萤`）。
+- **剧情查模糊情节**：当用户记不清原话或关键词搜不到时，使用 `mode=hybrid` 混合语义搜索（需提供 `X-HSR-Embedding-Key` 或 `query_vector`；未提供凭据时自动退回文字搜索）。
+- **查剧情 CG（推荐混合语义）**：画面描述说法发散（如“抬手”与“举起右手”），优先带 `X-HSR-Embedding-Key` 或 `query_vector` 调用 `POST {prefix}api/v1/cg/search`；若已知台词或任务，先查剧情拿到 `mission_id` 再按任务反查 CG（纯筛选无需密钥）。
 - **省 Token 读取上下文**：拿到 `mission_id` 和 `line_id` 后，优先调用 `{prefix}api/v1/missions/{{mission_id}}/context` 并传入 `format=markdown`（或 `Accept: text/markdown`），默认返回命中句前后 15 句紧凑剧本，避免拉取上千句原始 JSON。
 
-## 公开只读接口
+## 公开只读接口（剧情）
 
-- **关键词 / 容错搜索（GET）**
+- **关键词搜索（GET）**
   `GET {prefix}api/v1/search?q=生命因何而沉睡&mode=text&limit=10`
-  可选参数：`q`（或 `query`）、`mode`（`text` | `fuzzy` | `hybrid`，默认 `text`）、`world`、`version`、`type`（`Main` | `Branch` | `Companion` | `Daily` | `Interlude` | `Gap`）、`character`、`mission_id`、`limit`（1–100，默认 20）、`offset`（0–1000）、`snapshot`、`format`（`json` | `markdown`）。
+  可选参数：`q`（或 `query`）、`mode`（`text` | `hybrid`，默认 `text`）、`world`、`version`、`type`（`Main` | `Branch` | `Companion` | `Daily` | `Interlude` | `Gap`）、`character`、`mission_id`、`limit`（1–100，默认 20）、`offset`（0–1000）、`snapshot`、`format`（`json` | `markdown`）。
 - **关键词 / 混合语义搜索（POST）**
   `POST {prefix}api/v1/search`（JSON body：`query`, `mode`, `filters`, `limit`, `offset`, `snapshot`, `query_vector`）。
 - **紧凑剧情上下文（推荐）**
@@ -661,19 +665,38 @@ def render_llms_txt(
 - **随机抽取一条台词**
   `POST {prefix}api/v1/random`（JSON body：`filters`, `recent_line_ids`）
 - **站点状态与公开接口定义**
-  - `GET {prefix}api/v1/status`（含当前索引模型、维度与 `index_identity` 参数）
+  - `GET {prefix}api/v1/status`（含剧情与 CG 索引状态、模型、维度与 `index_identity` 参数）
   - `GET {prefix}api/v1/openapi.json`（仅包含公开只读接口 Schema）
 
-## 语义搜索（`mode=hybrid`）配置指引
+## 剧情 CG 检索接口
 
-当前剧情语义索引模型为 **`{model_name}`**（{dim_note}，实时参数以 `GET {prefix}api/v1/status` 中的 `embedding` 字段为准）。如需使用语义/混合搜索，有两种免服务端密钥的调用方式：
+- **按画面、动作、角色、版本或任务检索 CG（POST）**
+  `POST {prefix}api/v1/cg/search`
+  JSON body：`query`（画面/物件/动作描述，可留空仅按条件浏览）、`character`（角色名，支持外号与形态简称）、`version`（版本）、`mission_id`（从剧情检索拿到的任务 ID，用于按剧情反查 CG）、`limit`（1–24）、`offset`、`cg_revision`、`snapshot`、`query_vector`。
+  示例：`{{"query":"直播 弹幕","character":"桂乃芬"}}` 或 `{{"mission_id":"100"}}`。
+  附带请求头 `X-HSR-Embedding-Key`（或 `query_vector`）自动走混合语义搜索；无凭据或仅按条件筛选时自动走关键词，看返回的 `search_mode` 和 `notice` 确认实际模式。
+  返回按原片分组，每组包含 `video_id`、`filename`（原片文件名）、`version`、`hits[]`（含 `image_key`、`time_ms`、`description`、`caption`、`story_target`）。
+- **查看 CG 全片关键帧时间轴与附近镜头（GET）**
+  `GET {prefix}api/v1/cg/frames/{{video_id}}?cg_revision={{cg_revision}}&snapshot={{snapshot}}`
+- **获取可用 CG 筛选选项（角色 / 版本 / 剧情）**
+  `GET {prefix}api/v1/cg/filters`
+- **CG 截图直链格式**
+  `{prefix}api/v1/cg/images/{{cg_revision}}/{{image_key}}`
+- **找 CG 推荐步骤与回答规范**
+  1. 已知台词或任务时，先查剧情拿到 `mission_id`，再传给 CG 接口按任务反查；仅有画面线索时，把角色/版本放进 `character`/`version`，`query` 保留显眼物件、颜色和动作。
+  2. 相似画面较多时，读取全片关键帧核对前后镜头描述和字幕。
+  3. 回复用户时给出**原片文件名（`filename`）、时间点（`time_ms` 换算为分:秒）和截图链接**；有歧义时给出多个候选；若命中含 `story_target`，可进一步查关联剧情上下文。
 
-1. **方式一：调用方自行向量化后传 `query_vector`（推荐，兼容任意平台）**
+## 语义搜索（`mode=hybrid` / CG 混合检索）配置指引
+
+当前剧情与 CG 共用语义索引模型 **`{model_name}`**（{dim_note}，实时参数以 `GET {prefix}api/v1/status` 中的 `embedding` 字段为准）。如需启用语义/混合搜索，有两种免服务端密钥的调用方式：
+
+1. **方式一：请求头传入个人硅基流动 API Key 由本站内存代发（最方便）**
+   - 调用 `POST {prefix}api/v1/search`（`"mode": "hybrid"`）或 `POST {prefix}api/v1/cg/search`，在请求头附带 `X-HSR-Embedding-Key: <你的硅基流动 API Key>`（不加 `Bearer`，亦兼容 `X-Embedding-Key`）。
+   - 该密钥仅在当次请求的内存中使用，不落盘、不写入日志、不长期保存。
+2. **方式二：调用方自行向量化后传 `query_vector`（兼容任意平台，无需将密钥发给本站）**
    - 调用提供 `{model_name}` 的 OpenAI Embeddings 兼容接口（例如硅基流动 `https://api.siliconflow.cn/v1/embeddings`，或 Cloudflare Workers AI 等兼容接口），以 `model: "{model_name}"`、`encoding_format: "float"` 获取查询向量。
-   - 调用 `POST {prefix}api/v1/search`，传入 `"mode": "hybrid"` 与 `"query_vector": [...]`。
-2. **方式二：请求头传入硅基流动 API Key 由本站内存代发**
-   - 调用 `POST {prefix}api/v1/search`（`"mode": "hybrid"`），并在请求头附带 `X-Embedding-Key: <你的硅基流动 API Key>`。
-   - 该密钥仅在当次请求的内存中使用，不会落盘、不写入日志、也不缓存。
+   - 调用 `POST {prefix}api/v1/search`（`"mode": "hybrid"`）或 `POST {prefix}api/v1/cg/search`，传入 `"query_vector": [...]`。
 
 **获取 API Key 示例（硅基流动）**：
 - 打开 `https://cloud.siliconflow.cn` 注册登录并完成实名认证 → 在「API 密钥」页面新建并复制 Key。
@@ -688,7 +711,7 @@ def render_llms_txt(
 ## 限流与内容声明
 
 - 公开搜索按来源 IP 限流（当前约 {search_per_minute} 次/分钟），任务与预览读取约 {mission_per_minute} 次/分钟；如收到 `429`，请遵守响应头 `Retry-After` 等待后重试。
-- 原始游戏剧情文本著作权归米哈游（miHoYo / HoYoverse）及相关权利人所有，本服务仅用于实时检索、查阅与考据引用，请勿进行全库批量抓取。
+- 原始游戏剧情文本与游戏相关素材著作权归米哈游（miHoYo / HoYoverse）及相关权利人所有，本服务仅用于实时检索、查阅与考据引用，请勿进行全库批量抓取。
 """
 
 
@@ -720,7 +743,7 @@ def build_public_openapi(app: FastAPI, *, version: str, prefix: str = "/") -> di
     spec = get_openapi(
         title="星轨档案 · 公开只读检索 API",
         version=version,
-        description="《崩坏：星穹铁道》中文剧情、台词与版本只读检索接口。免密钥推荐使用 mode=text 或 mode=fuzzy。",
+        description="《崩坏：星穹铁道》中文剧情、台词与版本只读检索接口。免密钥推荐使用 mode=text。",
         servers=[{"url": prefix.rstrip("/") or "/"}],
         routes=public_routes,
     )

@@ -230,7 +230,8 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
 
   if (!selected) return <section className="reader reader-idle"><div><h2>选择左侧结果，回到故事里</h2><p>以剧本台词本形式查看完整任务上下文、开放版本与全部玩家分支选项。</p></div></section>;
   const isRandom = selected.match_type === 'random';
-  const anchorLabel = isRandom ? '随机原句' : '命中原句';
+  const isCgContext = selected.cg_story_location === 'context';
+  const anchorLabel = isCgContext ? '附近对白' : isRandom ? '随机原句' : '命中原句';
   const bookmarkLabel = `${bookmarked ? '取消收藏' : '收藏'}${isRandom ? '随机剧情' : '命中结果'}`;
   const chapter = mission?.chapter || selected.chapter;
   const world = mission?.world || selected.world;
@@ -267,6 +268,7 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
         <h1>{name}</h1>
         <button className={`icon-button bookmark-button ${bookmarked ? 'is-saved' : ''}`} title={bookmarkLabel} aria-label={bookmarkLabel} onClick={onBookmark}>{bookmarked ? '★' : '☆'}</button>
       </div>
+      {isCgContext && <p className="reader-order-note">已定位到 CG 附近的对白，可上下滚动查看前后剧情。</p>}
       {mission?.order_notice && <p className="reader-order-note">{mission.order_notice}</p>}
       {origin && <DialogueOrigins origin={origin} />}
       {editing && !onOpenCurrentForVersion && <form className="version-editor" onSubmit={async event => {
@@ -287,7 +289,7 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
         <div className="reading-focusbar">
           <span>{hasEarlier || hasMore ? '当前剧情上下文' : '任务台词本'}（当前路径 {visibleLines.length} 句）</span>
           <div className="reading-focusbar-actions">
-            {hasCustomBranch && <button className="text-button" onClick={() => { setChoiceOverrides({ identity, selections: {} }); setAltOverrides({ identity, selections: {} }); }}>↺ 回到{isRandom ? '随机对白所在' : '命中'}分支</button>}
+            {hasCustomBranch && <button className="text-button" onClick={() => { setChoiceOverrides({ identity, selections: {} }); setAltOverrides({ identity, selections: {} }); }}>↺ 回到{isCgContext ? 'CG 上下文所在' : isRandom ? '随机对白所在' : '命中'}分支</button>}
           </div>
         </div>
         {detail.anchor_missing && <p className="inline-alert" role="status">此快照中找不到链接指向的台词，已打开任务上下文。</p>}

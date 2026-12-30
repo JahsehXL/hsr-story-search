@@ -31,7 +31,11 @@ export function post<T>(path: string, body: unknown = {}, options: RequestInit =
 }
 
 export function searchRequest<T>(body: Record<string, unknown>, prepared: PreparedSemanticQuery = {}, signal?: AbortSignal): Promise<T> {
-  return post<T>('search', { ...body, query_vector: prepared.queryVector }, {
+  return semanticSearchRequest<T>('search', body, prepared, signal);
+}
+
+export function semanticSearchRequest<T>(path: 'search' | 'cg/search', body: Record<string, unknown>, prepared: PreparedSemanticQuery, signal?: AbortSignal): Promise<T> {
+  return post<T>(path, { ...body, query_vector: prepared.queryVector }, {
     signal,
     ...(prepared.fallbackKey ? { headers: { 'X-Embedding-Key': prepared.fallbackKey } } : {}),
   });

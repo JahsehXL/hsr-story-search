@@ -4,7 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sqlite3
+import subprocess
 import sys
+
+import httpx
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,6 +17,7 @@ from backend.data_maintenance import (
     audit_database, build_candidate, compare_databases, fetch_upstream, inspect_source, repair_metadata, package_candidate,
     update_script_order,
 )
+from backend.embeddings import EmbeddingError
 
 
 def main() -> None:
@@ -46,11 +51,15 @@ def main() -> None:
     order.add_argument("--source", type=Path, help="Raw game data directory or archive ZIP")
     order.add_argument("--import-file", type=Path, help="Previously exported script_order .json or .json.gz")
     order.add_argument("--export", type=Path, help="Export computed script_order payload to .json or .json.gz")
+    from backend import cg_tools
+    cg_tools.register(commands)
     args = parser.parse_args()
     if args.report and args.report.exists():
         parser.error("Report already exists; choose a new path")
     try:
-        if args.command == "upstream":
+        if args.command == "cg":
+            result = cg_tools.run(args)
+        elif args.command == "upstream":
             result = fetch_upstream(args.repository, args.commit)
         elif args.command == "inspect-source":
             result = inspect_source(args.source)
@@ -68,7 +77,9 @@ def main() -> None:
             result = update_script_order(args.database, source=args.source, import_file=args.import_file, export_file=args.export)
         else:
             result = repair_metadata(args.database, args.output, args.metadata)
-    except (ValueError, OSError, KeyError) as exc:
+    except subprocess.TimeoutExpired:
+        parser.exit(2, "子进程超时，已保留完成的任务，请检查工具状态后重试。\n")
+    except (ValueError, OSError, KeyError, EmbeddingError, sqlite3.DatabaseError, httpx.HTTPError) as exc:
         parser.exit(2, f"{exc}\n")
     rendered = json.dumps(result, ensure_ascii=False, indent=2)
     if args.report:

@@ -1,9 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { downloadJson, post, request, searchRequest } from './api';
+import { downloadJson, post, request, searchRequest, semanticSearchRequest } from './api';
 import { createSemanticSearchClient, indexReady, loadVisitorEndpoint, loadVisitorKey, saveVisitorEndpoint, saveVisitorKey, serverKeyReady, VISITOR_ENDPOINT_STORAGE, VISITOR_KEY_STORAGE } from './semantic';
-import type { SemanticContext } from './semantic';
+import type { PreparedSemanticQuery, SemanticContext } from './semantic';
 import Reader from './Reader';
+import AiAccess from './AiAccess';
+import CgResults from './CgResults';
+import type { CgPreview } from './CgResults';
+import { cgMissionLabels, cgSearchPayload, formatCgMaterial, formatCgTimestamp } from './cg';
 import { pollWhileVisible, statusPollDelay } from './status';
 import { cleanMissionName, displayText, speakerName, errorText, missionTypeClass, versionText, Highlight, Empty } from './presentation';
 import {
@@ -13,13 +17,15 @@ import {
 } from './announcement';
 import type { AnnouncementData, AnnouncementState } from './announcement';
 import { buildMissionHash, buildSearchHash, buildShareUrl, hasActiveFilters, parseRoute } from './route';
+import type { SearchCriteria } from './route';
 import { loadRandomHistory, rememberRandomLine, restoredRandomResponse, restoredRandomResult, saveRandomHistory } from './random';
-import type { Bookmark, Catalog, DialogueLine, FeedbackContext, Filters, MatchedMission, MissionResponse, Result, SearchMode, SearchResponse, Status } from './types';
+import type { Bookmark, Catalog, CgFilterOptions, CgFilters, CgSearchResponse, CgStoryTarget, DialogueLine, FeedbackContext, Filters, MatchedMission, MissionResponse, Result, SearchMode, SearchResponse, Status } from './types';
 
 const Admin = lazy(() => import('./Admin'));
 
 const emptyFilters: Filters = { world: '', version: '', type: '', character: '' };
 const emptyCatalog: Catalog = { worlds: [], versions: [], types: [], characters: [] };
+const emptyCgFilters: CgFilters = { character: '', version: '', mission_id: '' };
 let bootstrapPromise: Promise<void> | undefined;
 
 function storedVisitorKey(): string {
@@ -42,7 +48,7 @@ function bootstrapSession(): Promise<void> {
 }
 const labels: Record<string, string> = {
   Main: '开拓任务', Branch: '冒险任务', Companion: '同行任务', Daily: '日常任务',
-  Interlude: '开拓续闻', Gap: '开拓续闻', exact: '原文命中', keyword: '关键词匹配', fuzzy: '错字容错',
+  Interlude: '开拓续闻', Gap: '开拓续闻', exact: '原文命中', keyword: '关键词匹配',
   semantic: '剧情相关', hybrid: '描述找剧情', text: '精准关键词', unknown: '版本待核实',
   random: '随机对白',
 };
@@ -62,8 +68,8 @@ function ShuffleIcon() {
   </svg>;
 }
 
-function SelectField({ label, value, values, onChange, searchable = false, format = (v: string) => labels[v] || v, onSearch }: {
-  label: string; value: string; values: string[]; onChange: (v: string) => void; searchable?: boolean; format?: (value: string) => string;
+function SelectField({ label, value, values, onChange, searchable = false, allowCustom = true, disabled = false, format = (v: string) => labels[v] || v, onSearch }: {
+  label: string; value: string; values: string[]; onChange: (v: string) => void; searchable?: boolean; allowCustom?: boolean; disabled?: boolean; format?: (value: string) => string;
   onSearch?: (query: string, signal: AbortSignal) => Promise<string[]>;
 }) {
   const [open, setOpen] = useState(false);
@@ -123,7 +129,7 @@ function SelectField({ label, value, values, onChange, searchable = false, forma
   return <div ref={wrapRef} className={`filter-dropdown ${value ? 'has-value' : ''} ${open ? 'is-open' : ''}`}>
     <button
       type="button"
-      className="filter"
+      className="filter" disabled={disabled}
       aria-label={`${label}筛选`}
       aria-expanded={open}
       title={value ? `${label}：${displayValue}` : `全部${label}`}
@@ -139,11 +145,12 @@ function SelectField({ label, value, values, onChange, searchable = false, forma
           ref={inputRef}
           value={search}
           onChange={e => setSearch(e.target.value)}
-          placeholder={`搜索或输入${label}…`}
+          placeholder={allowCustom ? `搜索或输入${label}…` : `搜索${label}…`}
           aria-label={`搜索${label}`}
           onKeyDown={e => {
-            if (e.key === 'Enter' && trimmedSearch) {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && trimmedSearch) {
               e.preventDefault();
+              if (!filtered.length && !allowCustom) return;
               onChange(filtered[0] || trimmedSearch);
               setOpen(false);
             }
@@ -154,7 +161,8 @@ function SelectField({ label, value, values, onChange, searchable = false, forma
         <button type="button" role="option" aria-selected={!value} className={`filter-option ${!value ? 'is-selected' : ''}`} onClick={() => { onChange(''); setOpen(false); }}>
           <span>全部</span>{!value && <span aria-hidden="true">✓</span>}
         </button>
-        {searchable && trimmedSearch && !filtered.includes(trimmedSearch) && <button type="button" role="option" aria-selected={value === trimmedSearch} className="filter-option" onClick={() => { onChange(trimmedSearch); setOpen(false); }}>
+        {!allowCustom && trimmedSearch && !filtered.length && <span className="cg-no-option">没有匹配的{label}</span>}
+        {allowCustom && searchable && trimmedSearch && !filtered.includes(trimmedSearch) && <button type="button" role="option" aria-selected={value === trimmedSearch} className="filter-option" onClick={() => { onChange(trimmedSearch); setOpen(false); }}>
           <span>查找「{trimmedSearch}」</span>
         </button>}
         {filtered.map(v => <button key={v} type="button" role="option" aria-selected={value === v} className={`filter-option ${value === v ? 'is-selected' : ''}`} onClick={() => { onChange(v); setOpen(false); }}>
@@ -229,7 +237,7 @@ function VisitorKeyForm({ initialKey, initialEndpoint, model, save, clear }: { i
       <summary>其他兼容平台接口地址（可选，留空默认使用硅基流动）</summary>
       <label className="field"><span>Embeddings 接口地址</span><input type="url" value={endpoint} onChange={event => setEndpoint(event.target.value)} placeholder="留空默认 https://api.siliconflow.cn/v1/embeddings" aria-label="自定义 Embeddings 接口地址" maxLength={1024} /></label>
     </details>
-    <p className="key-storage-note">密钥仅保存在当前浏览器，可随时修改或清除。默认（硅基流动）优先由浏览器直连，直连失败时才由本站服务器在内存中代发；填写其他接口地址时仅限浏览器直连。</p>
+    <p className="key-storage-note">密钥仅保存在当前浏览器，可随时修改或清除；默认（硅基流动）优先由浏览器直连，直连失败时才由本站服务器在内存中代发，不会长期保存在服务端。在「AI 接入」省事配置中可自动带入，也随时可切换到手动填密钥模式。</p>
     <div className="form-actions"><button className="primary">保存密钥</button><button className="secondary" type="button" onClick={() => { try { clear(); } catch (failure) { setError(errorText(failure)); } }}>清除密钥</button></div>
     {error && <p className="error-message" role="alert">{error}</p>}
   </form>;
@@ -469,6 +477,13 @@ export default function App() {
   }
   const [mode, setMode] = useState<SearchMode>(initial.current.mode);
   const [response, setResponse] = useState<SearchResponse | null>(null);
+  const [cgResponse, setCgResponse] = useState<CgSearchResponse | null>(null);
+  const [cgResultKey, setCgResultKey] = useState(0);
+  const [cgPreview, setCgPreview] = useState<CgPreview | null>(null);
+  const [cgFilters, setCgFilters] = useState<CgFilters>(initial.current.cgFilters);
+  const [cgFilterOptions, setCgFilterOptions] = useState<CgFilterOptions | null>(null);
+  const missionNames = useMemo(() => cgMissionLabels(cgFilterOptions?.missions ?? []), [cgFilterOptions]);
+  const [cgFilterError, setCgFilterError] = useState('');
   const [pending, setPending] = useState<'search' | 'random' | null>(null);
   const searching = pending === 'search';
   const randomizing = pending === 'random';
@@ -484,6 +499,7 @@ export default function App() {
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [showVisitorKey, setShowVisitorKey] = useState(false);
+  const [showAiAccess, setShowAiAccess] = useState(false);
   const [showModeHelp, setShowModeHelp] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
   const [showAnnouncement, setShowAnnouncement] = useState(false);
@@ -500,8 +516,11 @@ export default function App() {
   const resultRequest = useRef<{ controller: AbortController; kind: 'search' | 'random' } | null>(null);
   const readerController = useRef<AbortController | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const cgScroll = useRef<HTMLDivElement>(null);
+  const cgCache = useRef<{ query: string; filters: CgFilters; data: CgSearchResponse } | null>(null);
+  const cgReturn = useRef<{ position: number; windowPosition: number; button: HTMLButtonElement } | null>(null);
   const booted = useRef(false);
-  const activeSearch = useRef({ filters: initial.current.filters, mode: initial.current.mode, query: initial.current.query });
+  const activeSearch = useRef<SearchCriteria>({ filters: initial.current.filters, mode: initial.current.mode, query: initial.current.query, cgFilters: initial.current.cgFilters });
   const activeSemantic = useRef<SemanticContext | null>(null);
   const semanticClient = useRef(createSemanticSearchClient());
   const randomHistory = useRef<string[] | null>(null);
@@ -540,6 +559,20 @@ export default function App() {
   }
 
   function chooseMode(next: SearchMode) {
+    if (next === mode) return;
+    if (next === 'cg' || mode === 'cg') {
+      cancelResults();
+      setSearchError('');
+      setRandomError('');
+      setResponse(null);
+      setCgResponse(null);
+      cgCache.current = null;
+      cgReturn.current = null;
+      setSearchedQuery('');
+      clearReader();
+      activeSearch.current = { query: '', filters, mode: next };
+      history.replaceState(null, '', buildSearchHash({ query: '', filters: emptyFilters, mode: next }));
+    }
     setMode(next);
     if (next === 'hybrid' && status && indexReady(status.embedding) && !visitorKey && !serverKeyReady(status.embedding)) setShowVisitorKey(true);
   }
@@ -612,8 +645,9 @@ export default function App() {
     setSelected(result); setDetail(null); setReaderError(''); setReaderQuery(routeQuery);
     setReaderSnapshot(snapshot || '');
     if (updateRoute) {
-      history.replaceState(null, '', buildMissionHash({ ...activeSearch.current, query: routeQuery }, {
+      history.replaceState(history.state?.cgReader && activeSearch.current.mode === 'cg' ? history.state : null, '', buildMissionHash({ ...activeSearch.current, query: routeQuery }, {
         mission_id: result.mission_id, line_id: result.line_id, script: result.script, snapshot,
+        location: result.cg_story_location,
       }, result.match_type === 'random' ? 'random' : 'search'));
     }
     if (!result.mission_id) { setReading(false); return; }
@@ -643,10 +677,59 @@ export default function App() {
     offset = 0,
     overrideFilters?: Filters,
     overrideMode?: SearchMode,
-    options?: { keepReader?: boolean; updateRoute?: boolean },
+    options?: { keepReader?: boolean; updateRoute?: boolean; cgFilters?: CgFilters },
   ) => {
     const activeFilters = overrideFilters ?? filters;
     const activeMode = overrideMode ?? mode;
+    if (activeMode === 'cg') {
+      const previous = offset > 0 ? cgCache.current : null;
+      const searchQuery = previous?.query ?? value.trim();
+      const searchFilters = previous?.filters ?? options?.cgFilters ?? cgFilters;
+      if (!searchQuery && !Object.values(searchFilters).some(Boolean)) { searchInput.current?.focus(); return; }
+      if (!status?.cg?.ready) return;
+      const revision = previous?.data.cg_revision ?? status.cg.revision;
+      const snapshot = previous?.data.snapshot ?? status.data.snapshot;
+      const { signal } = beginResults('search');
+      try {
+        let prepared: PreparedSemanticQuery = {};
+        let fallbackNotice = '';
+        if (status.cg.semantic_ready && searchQuery) {
+          const embedding = status.cg.embedding || status.embedding;
+          try {
+            prepared = await semanticClient.current.prepare(searchQuery, visitorKey, { snapshot, embedding }, visitorEndpoint);
+          } catch {
+            fallbackNotice = '语义服务暂不可用，已改用关键词匹配。请检查密钥或自定义接口。';
+          }
+        }
+        if (signal.aborted) return;
+        const page = await semanticSearchRequest<CgSearchResponse>('cg/search',
+          cgSearchPayload(searchQuery, searchFilters, offset, snapshot, revision), prepared, signal);
+        if (signal.aborted) return;
+        const data = {
+          ...page,
+          notice: (page.search_mode === 'text' ? fallbackNotice : '') || page.notice,
+          results: previous ? [...previous.data.results, ...page.results] : page.results,
+        };
+        cgCache.current = { query: searchQuery, filters: searchFilters, data };
+        setCgResponse(data);
+        setSearchedQuery(searchQuery);
+        if (!previous) {
+          activeSearch.current = { query: searchQuery, mode: 'cg', filters: emptyFilters, cgFilters: searchFilters };
+          setCgResultKey(key => key + 1);
+          cgScroll.current?.scrollTo(0, 0);
+          if (!options?.keepReader) {
+            cgReturn.current = null;
+            clearReader();
+          }
+          if (options?.updateRoute !== false) history.replaceState(null, '', buildSearchHash(activeSearch.current));
+        }
+      } catch (err) {
+        if (!signal.aborted) setSearchError(errorText(err));
+      } finally {
+        if (!signal.aborted) cancelResults('search');
+      }
+      return;
+    }
     const hasFilter = hasActiveFilters(activeFilters);
     if (!value.trim() && !hasFilter) { searchInput.current?.focus(); return; }
     const criteria = offset > 0 ? activeSearch.current : { query: value.trim(), filters: { ...activeFilters }, mode: activeMode };
@@ -674,10 +757,10 @@ export default function App() {
       }
     } catch (err) { if (!signal.aborted) setSearchError(errorText(err)); }
     finally { if (!signal.aborted) cancelResults('search'); }
-  }, [filters, mode, response?.snapshot, status, visitorKey, visitorEndpoint, clearReader, beginResults, cancelResults]);
+  }, [cgFilters, filters, mode, response?.snapshot, status, visitorKey, visitorEndpoint, clearReader, beginResults, cancelResults]);
 
   function openRandomResult(data: SearchResponse, result: Result, drawFilters: Filters) {
-    const criteria = { query: '', filters: drawFilters, mode };
+    const criteria = { query: '', filters: drawFilters, mode: mode === 'cg' ? 'text' as const : mode };
     rememberDraw(result.line_id);
     activeSearch.current = criteria;
     activeSemantic.current = null;
@@ -717,6 +800,14 @@ export default function App() {
       else clearReader();
       return;
     }
+    if (activeSearch.current.mode === 'cg') {
+      if (history.state?.cgReader) history.back();
+      else {
+        clearReader();
+        history.replaceState(null, '', buildSearchHash(activeSearch.current));
+      }
+      return;
+    }
     clearReader();
     const criteria = activeSearch.current;
     if (criteria.query.trim() || hasActiveFilters(criteria.filters)) {
@@ -728,6 +819,15 @@ export default function App() {
       history.replaceState(null, '', '#/');
     }
   }, [cancelResults, clearReader, reading, response, runSearch]);
+
+  useLayoutEffect(() => {
+    if (selected || mode !== 'cg' || !cgReturn.current) return;
+    const { position, windowPosition, button } = cgReturn.current;
+    cgReturn.current = null;
+    if (cgScroll.current) cgScroll.current.scrollTop = position;
+    window.scrollTo(0, windowPosition);
+    if (button.isConnected) button.focus({ preventScroll: true });
+  }, [mode, selected]);
 
   const applyFilters = useCallback((nextFilters: Filters) => {
     setFilters(nextFilters);
@@ -771,21 +871,30 @@ export default function App() {
       setResponse(null);
       setQuery(route.query);
       setSearchedQuery(route.query);
-      setFilters(route.filters);
+      if (route.mode !== 'cg') setFilters(route.filters);
+      else setCgFilters(route.cgFilters);
       setMode(route.mode);
-      activeSearch.current = { query: route.query.trim(), filters: route.filters, mode: route.mode };
+      activeSearch.current = { query: route.query.trim(), filters: route.filters, mode: route.mode, cgFilters: route.cgFilters };
       clearReader();
-      const hasCriteria = Boolean(route.query.trim() || hasActiveFilters(route.filters));
+      const hasCriteria = Boolean(route.query.trim() || (route.mode === 'cg'
+        ? Object.values(route.cgFilters).some(Boolean) : hasActiveFilters(route.filters)));
       const isRandom = route.path === '/random' && Boolean(route.mission && route.line);
+      const cachedCg = route.mode === 'cg' && cgCache.current?.query === route.query.trim()
+        && JSON.stringify(cgCache.current.filters) === JSON.stringify(route.cgFilters);
+      if (!cachedCg) {
+        cgCache.current = null;
+        cgReturn.current = null;
+        setCgResponse(null);
+      }
       if (route.mission) {
-        const result: Result = { chunk_id: 0, mission_id: route.mission, mission_name: '', chapter: '', world: '', version: '', version_status: 'unknown', speaker: '', text: '', line_id: route.line, script: route.script, branch: '', match_type: isRandom ? 'random' : '', score: 0 };
+        const result: Result = { chunk_id: 0, mission_id: route.mission, mission_name: '', chapter: '', world: '', version: '', version_status: 'unknown', speaker: '', text: '', line_id: route.line, script: route.script, branch: '', match_type: isRandom ? 'random' : '', cg_story_location: route.cgStoryLocation, score: 0 };
         if (isRandom) setResponse(restoredRandomResponse(route.snapshot));
         void selectResult(result, route.snapshot, false, route.query, isRandom);
-        if (hasCriteria && !isRandom) {
-          void runSearch(route.query, 0, route.filters, route.mode, { keepReader: true, updateRoute: false });
+        if (hasCriteria && !isRandom && !cachedCg) {
+          void runSearch(route.query, 0, route.filters, route.mode, { keepReader: true, updateRoute: false, cgFilters: route.cgFilters });
         }
-      } else if (hasCriteria) {
-        void runSearch(route.query, 0, route.filters, route.mode, { updateRoute: false });
+      } else if (hasCriteria && !cachedCg) {
+        void runSearch(route.query, 0, route.filters, route.mode, { updateRoute: false, cgFilters: route.cgFilters });
       }
     }
     if (!booted.current) {
@@ -841,6 +950,19 @@ export default function App() {
   }, [closeAnnouncement]);
 
   useEffect(() => { try { localStorage.setItem('hsr-bookmarks', JSON.stringify(bookmarks)); } catch { setToast('浏览器存储空间不足，请导出收藏备份'); } }, [bookmarks]);
+  useEffect(() => {
+    if (mode !== 'cg' || !status?.cg?.ready || !readable) return;
+    const controller = new AbortController();
+    setCgFilterOptions(null);
+    setCgFilterError('');
+    void request<CgFilterOptions>('cg/filters', { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted) {
+        if (value.cg_revision !== status.cg?.revision || value.snapshot !== status.data.snapshot) throw new Error('索引版本已变更，请重新加载页面');
+        setCgFilterOptions(value);
+      }
+    }).catch(failure => { if (!controller.signal.aborted) setCgFilterError(errorText(failure)); });
+    return () => controller.abort();
+  }, [mode, readable, status?.cg?.ready, status?.cg?.revision, status?.data.snapshot]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 3500); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => { const key = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key === 'k') { event.preventDefault(); searchInput.current?.focus(); } }; document.addEventListener('keydown', key); return () => document.removeEventListener('keydown', key); }, []);
 
@@ -941,6 +1063,11 @@ export default function App() {
     setSearchError('');
     setRandomError('');
     if (bookmark.result.match_type === 'random') {
+      if (mode === 'cg') {
+        setMode('text');
+        setCgResponse(null);
+        cgCache.current = null;
+      }
       openRandomResult(restoredRandomResponse(bookmark.snapshot || '', bookmark.result), bookmark.result, emptyFilters);
     } else {
       if (response?.search_mode === 'random') {
@@ -952,7 +1079,22 @@ export default function App() {
     }
   }
 
-  const randomResponse = response?.search_mode === 'random';
+  const cgMode = mode === 'cg';
+  const randomResponse = !cgMode && response?.search_mode === 'random';
+  const cgEmbedding = status.cg?.embedding || status.embedding;
+  const canUseCgSemantics = Boolean(status.cg?.semantic_ready && (visitorKey || serverKeyReady(cgEmbedding)));
+
+  function openCgStory(target: CgStoryTarget, button: HTMLButtonElement) {
+    cgReturn.current = { position: cgScroll.current?.scrollTop ?? 0, windowPosition: window.scrollY, button };
+    const criteria = activeSearch.current;
+    history.pushState({ cgReader: true }, '', buildMissionHash(criteria, target));
+    void selectResult({
+      chunk_id: 0, mission_id: target.mission_id, mission_name: target.mission_name, chapter: '', world: '',
+      version: '', version_status: 'unknown', speaker: '', text: '', line_id: target.line_id, script: target.script,
+      branch: '', match_type: 'cg', cg_story_location: target.location, score: 0,
+    }, target.snapshot, false, criteria.query);
+  }
+
   const randomButton = (welcome = false) => (
     <button type="button" className={welcome ? 'text-button random-welcome-button' : 'text-button random-story-link'}
       disabled={!status.data.ready} aria-busy={randomizing} onClick={() => void runRandom()}>
@@ -962,16 +1104,19 @@ export default function App() {
   );
 
   return <div className={`app-shell ${selected ? 'has-selection' : ''}`}>
-    <header className="app-header"><a className="brand" href="#/" onClick={e => { e.preventDefault(); cancelResults(); setSearchError(''); setRandomError(''); clearReader(); setResponse(null); setQuery(''); setSearchedQuery(''); setFilters(emptyFilters); setMode('text'); activeSearch.current = { filters: emptyFilters, mode: 'text', query: '' }; history.replaceState(null, '', '#/'); }}><span className="brand-mark" aria-hidden="true">✦</span><span>星轨档案<small>STARRAIL STORY ARCHIVE</small></span></a>
+    <header className="app-header"><a className="brand" href="#/" onClick={e => { e.preventDefault(); cancelResults(); setSearchError(''); setRandomError(''); clearReader(); setResponse(null); setCgResponse(null); cgCache.current = null; cgReturn.current = null; setQuery(''); setSearchedQuery(''); setFilters(emptyFilters); setCgFilters(emptyCgFilters); setMode('text'); activeSearch.current = { filters: emptyFilters, cgFilters: emptyCgFilters, mode: 'text', query: '' }; history.replaceState(null, '', '#/'); }}><span className="brand-mark" aria-hidden="true">✦</span><span>星轨档案<small>STARRAIL STORY ARCHIVE</small></span></a>
       <div className="header-actions">{status.mode === 'server' && <a className="header-button" href="/" aria-label="返回首页" title="返回首页"><span aria-hidden="true">←</span><span>返回首页</span></a>}{status.mode === 'server' ? <a className="connection-label" href="./"><span className="status-dot" />在线档案</a> : <span className="connection-label"><span className="status-dot" />本地档案</span>}{status.mode === 'server' && status.public_readonly && <a className="header-button" href="./browse/" aria-label="剧情目录" title="剧情目录与 MCP 接入"><span aria-hidden="true">☷</span><span>目录</span></a>}<button className="header-button" aria-label="打开收藏" title="收藏" onClick={() => setShowBookmarks(true)}><span aria-hidden="true">☆</span><span>收藏</span>{bookmarks.length > 0 && <small>{bookmarks.length}</small>}</button>{status.mode === 'local' && <button className="header-button" aria-label="管理档案" title="管理" onClick={() => setShowSettings(true)}><span aria-hidden="true">⚙</span><span>管理</span></button>}{status.mode === 'server' && !status.public_readonly && <button className="header-button logout-button" title="退出登录" onClick={() => { void post('auth/logout').then(() => refresh()).catch(err => setToast(errorText(err))); }}><span aria-hidden="true">↪</span><span>退出</span></button>}<button className="header-button theme-toggle" onClick={toggleTheme} aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'} title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span></button></div>
     </header>
     <section className="search-section">
       <form className="search-form" onSubmit={e => { e.preventDefault(); void runSearch(query); }}>
         <span className="search-symbol" aria-hidden="true">⌕</span>
-        <input ref={searchInput} value={query} onChange={e => setQuery(e.target.value)} placeholder={mode === 'hybrid' ? '描述你记得的人物、事件或情节…' : mode === 'fuzzy' ? '输入记得的大致文字，尝试近似匹配…' : '输入台词、任务名或角色（支持空格分词与角色别名）…'} aria-label="搜索剧情" maxLength={1000} />
+        <input ref={searchInput} value={query} onChange={e => setQuery(e.target.value)}
+          placeholder={cgMode ? '描述 CG 中的角色、画面或动作…' : mode === 'hybrid' ? '描述你记得的人物、事件或情节…' : '输入台词、任务名或角色（支持空格分词与角色别名）…'}
+          aria-label={cgMode ? '搜索 CG' : '搜索剧情'} maxLength={1000} />
         {query && <button type="button" className="icon-button clear-query" onClick={() => { setQuery(''); searchInput.current?.focus(); }} aria-label="清空输入" title="清空">×</button>}
         <kbd>Ctrl K</kbd>
-        <button className="primary search-submit" disabled={searching || (!query.trim() && !Object.values(filters).some(Boolean))}>{searching ? <span className="spinner" /> : '搜索'}<span aria-hidden="true">↗</span></button>
+        <button className="primary search-submit" disabled={searching || (cgMode ? (!query.trim() && !Object.values(cgFilters).some(Boolean)) || !status.cg?.ready : !query.trim() && !hasActiveFilters(filters))}
+          aria-label={searching ? '搜索中' : undefined}>{searching ? <span className="spinner" /> : '搜索'}<span aria-hidden="true">↗</span></button>
       </form>
       <div className="search-toolbar">
         <div className="search-methods">
@@ -979,25 +1124,30 @@ export default function App() {
           <div className="mode-tabs" role="group" aria-labelledby="search-mode-label">
             <button type="button" className="mode-recommended" aria-pressed={mode === 'hybrid'} disabled={!indexReady(status.embedding)} title={!indexReady(status.embedding) ? '完整语义索引就绪后可用' : '推荐：只记得大概情节也能搜'} onClick={() => chooseMode('hybrid')}>描述找剧情<span className="mode-recommend">推荐</span></button>
             <button type="button" aria-pressed={mode === 'text'} onClick={() => chooseMode('text')}>精准关键词</button>
-            <button type="button" aria-pressed={mode === 'fuzzy'} onClick={() => chooseMode('fuzzy')}>错字容错</button>
+            <button type="button" aria-pressed={cgMode} onClick={() => chooseMode('cg')}>描述找 CG</button>
           </div>
           <div className="mode-help-wrap">
             <button type="button" className="mode-help-button" aria-label="查看搜索模式说明" aria-haspopup="dialog" aria-describedby="mode-help-tip" onClick={() => setShowModeHelp(true)}>!</button>
             <div id="mode-help-tip" className="mode-help-tooltip" role="tooltip">
               <p><strong>描述找剧情：</strong>忘了台词，只记得大概情节</p>
               <p><strong>精准关键词：</strong>记得原话、角色名、外号或任务名</p>
-              <p><strong>错字容错：</strong>记得大致台词，但怕记错或漏字</p>
+              <p><strong>描述找 CG：</strong>记得画面、角色造型或连续动作</p>
               <span>点击查看详细用法与举例</span>
             </div>
           </div>
           <button type="button" className="text-button semantic-key-link" onClick={() => setShowVisitorKey(true)}>🔑 语义密钥{visitorKey && <span>已配置</span>}</button>
-          {randomButton()}
+          {(status.public_readonly || status.mode === 'local') && (
+            <button type="button" className="text-button ai-access-link" aria-haspopup="dialog" onClick={() => setShowAiAccess(true)}>
+              ✦ AI 接入
+            </button>
+          )}
+          {!cgMode && randomButton()}
           <button type="button" className="text-button feedback-open-link" onClick={() => setShowFeedback(true)}>💬 意见反馈</button>
           <button type="button" className="text-button announcement-open-link" onClick={openAnnouncement}>
             📢 公告{unreadAnnouncement && <span className="announcement-dot" aria-label="有未读更新" />}
           </button>
         </div>
-        <div className="search-options">
+        {!cgMode && <div className="search-options">
           <div className="filter-row">
             <SelectField label="世界" value={filters.world} values={catalog.worlds} onChange={v => applyFilters({ ...filters, world: v })} />
             <SelectField label="版本" value={filters.version} values={catalog.versions} onChange={v => applyFilters({ ...filters, version: v })} />
@@ -1005,11 +1155,43 @@ export default function App() {
             <SelectField label="角色" value={filters.character} values={catalog.characters} searchable format={speakerName} onSearch={searchCharacters} onChange={v => applyFilters({ ...filters, character: v })} />
             {Object.values(filters).some(Boolean) && <button type="button" className="text-button clear-filters" onClick={() => applyFilters(emptyFilters)}>重置筛选</button>}
           </div>
-        </div>
+        </div>}
+        {cgMode && <div className="search-options cg-filter-options">
+          <div className="filter-row">
+            <SelectField label="角色" value={cgFilters.character} values={cgFilterOptions?.characters ?? []}
+              disabled={!cgFilterOptions} searchable format={name => name}
+              onChange={character => setCgFilters({ ...cgFilters, character })} />
+            <SelectField label="版本" value={cgFilters.version} values={cgFilterOptions?.versions ?? []}
+              disabled={!cgFilterOptions} format={version => version}
+              onChange={version => setCgFilters({ ...cgFilters, version })} />
+            <SelectField label="剧情" value={cgFilters.mission_id} values={[...missionNames.keys()]}
+              disabled={!cgFilterOptions} searchable allowCustom={false} format={id => missionNames.get(id) || id}
+              onChange={mission_id => setCgFilters({ ...cgFilters, mission_id })} />
+            <button type="button" className="text-button clear-filters" disabled={!Object.values(cgFilters).some(Boolean)} onClick={() => {
+              setCgFilters(emptyCgFilters);
+              if (query.trim()) void runSearch(query, 0, undefined, 'cg', { cgFilters: emptyCgFilters });
+              else {
+                cancelResults('search'); setCgResponse(null); cgCache.current = null; setSearchError('');
+                activeSearch.current = { query: '', filters: emptyFilters, mode: 'cg', cgFilters: emptyCgFilters };
+                history.replaceState(null, '', buildSearchHash(activeSearch.current));
+              }
+            }}>重置筛选</button>
+            <button type="button" className="cg-filter-apply" disabled={searching || (!query.trim() && !Object.values(cgFilters).some(Boolean))}
+              onClick={() => void runSearch(query)}>应用筛选</button>
+          </div>
+          <small className="cg-filter-hint">可只选条件浏览，也可配合描述搜索。</small>
+          {cgFilterError && <p className="inline-alert" role="alert">筛选选项不可用 · {cgFilterError}</p>}
+        </div>}
       </div>
       {randomError && <p className="inline-alert random-alert" role="alert">{randomError}</p>}
     </section>
-    <main className="workspace"><section className="results-panel" aria-label={randomResponse ? '随机剧情结果' : '搜索结果'}><div className="results-heading"><h2>{randomResponse ? '随机剧情' : response ? response.search_mode === 'fuzzy' ? '错字容错结果' : response.search_mode === 'hybrid' ? '描述找剧情结果' : '精准关键词结果' : '剧情检索'}</h2>{randomResponse ? <span>{response.total ? '1 条随机对白' : ''}</span> : response ? <span>{response.truncated ? '优先展示 ' : ''}{formatNumber(response.total)} 条相关结果{response.elapsed_ms != null && <small> · {(response.elapsed_ms / 1000).toFixed(2)} 秒</small>}</span> : <span>{formatNumber(status.data.stats?.narrative_lines ?? status.data.stats?.lines)} 条对白记录</span>}</div>
+    <main className={`workspace${cgMode ? ' cg-workspace' : ''}`}>
+      {cgMode ? <CgResults hasQuery={Boolean(searchedQuery.trim())} status={status.cg} response={cgResponse} searching={searching} error={searchError}
+        hidden={Boolean(selected)} scrollRef={cgScroll} canUseSemantics={canUseCgSemantics} resultKey={cgResultKey}
+        onKeySettings={() => setShowVisitorKey(true)} onSearch={value => { setQuery(value); void runSearch(value); }}
+        onNextPage={() => void runSearch(searchedQuery, cgResponse?.results.length)}
+        copy={filename => void copy(filename)} preview={setCgPreview} openStory={openCgStory} />
+        : <section className="results-panel" aria-label={randomResponse ? '随机剧情结果' : '搜索结果'}><div className="results-heading"><h2>{randomResponse ? '随机剧情' : response ? response.search_mode === 'hybrid' ? '描述找剧情结果' : '精准关键词结果' : '剧情检索'}</h2>{randomResponse ? <span>{response.total ? '1 条随机对白' : ''}</span> : response ? <span>{response.truncated ? '优先展示 ' : ''}{formatNumber(response.total)} 条相关结果{response.elapsed_ms != null && <small> · {(response.elapsed_ms / 1000).toFixed(2)} 秒</small>}</span> : <span>{formatNumber(status.data.stats?.narrative_lines ?? status.data.stats?.lines)} 条对白记录</span>}</div>
       <div className="results-scroll" aria-busy={Boolean(pending) || (randomResponse && reading && !response.total)} aria-live="polite">
         {searchError && <div className="inline-alert" role="alert">{searchError}</div>}
         {response?.notice && <div className="search-notice">{response.notice}</div>}
@@ -1050,16 +1232,45 @@ export default function App() {
           <div className="result-bottom"><span>{matchLabel(result)}</span><span className="result-open">阅读上下文 <span>→</span></span></div>
         </button>; })}{response.results.length < response.total && <button className="secondary load-results" disabled={searching} onClick={() => void runSearch(searchedQuery, response.results.length)}>{searching ? '加载中…' : '加载更多结果'}</button>}</div>}
       </div><footer className="results-footer"><a href="https://github.com/JahsehXL/hsr-story-search" target="_blank" rel="noreferrer">GitHub 仓库 ↗</a></footer>
-    </section>
-    <Reader selected={selected} detail={detail} busy={reading} query={readerQuery} error={readerError} isAdmin={status.admin} bookmarked={bookmarked} onBookmark={toggleBookmark} onCopy={text => void copy(text)} onShare={share} onBack={closeReader} onVersionSave={saveVersion}
+    </section>}
+    {(!cgMode || selected) && <Reader selected={selected} detail={detail} busy={reading} query={readerQuery} error={readerError} isAdmin={status.admin} bookmarked={bookmarked} onBookmark={toggleBookmark} onCopy={text => void copy(text)} onShare={share} onBack={closeReader} onVersionSave={saveVersion}
       onRetry={selected?.match_type === 'random' && readerError
         ? () => void selectResult(selected, readerSnapshot, false, '', !response?.results.length) : undefined}
       onOpenCurrentForVersion={selected && status.data.snapshot && detail?.snapshot && detail.snapshot !== status.data.snapshot
         ? () => void selectResult(selected, status.data.snapshot, true, readerQuery) : undefined}
-      onMore={() => void moreContext()} onEarlier={() => void moreContext(true)} />
+      onMore={() => void moreContext()} onEarlier={() => void moreContext(true)} />}
     </main>
+    {cgMode && cgPreview && <Modal title="CG 截图" close={() => setCgPreview(null)} wide className="cg-preview">
+      <div className="cg-preview-body">
+        <img src={cgPreview.src} alt={cgPreview.hit.description || cgPreview.filename} />
+        <div className="cg-preview-info"><strong>{cgPreview.filename}</strong><time className="cg-timestamp">{formatCgTimestamp(cgPreview.hit.time_ms)}</time>
+          <button type="button" className="text-button" onClick={() => void copy(cgPreview.filename)}>复制文件名</button>
+          <button type="button" className="text-button" onClick={() => void copy(formatCgTimestamp(cgPreview.hit.time_ms))}>复制时间</button>
+          <button type="button" className="text-button" onClick={() => void copy(formatCgMaterial(cgPreview.filename, cgPreview.version || '', cgPreview.hit.time_ms, cgPreview.hit.description, cgPreview.hit.evidence_start_ms, cgPreview.hit.evidence_end_ms))}>复制素材信息</button></div>
+        {cgPreview.hit.description && <p>{cgPreview.hit.description}</p>}
+      </div>
+    </Modal>}
+    {showAiAccess && <Modal title="AI 接入" className="ai-modal" close={() => setShowAiAccess(false)}>
+      <AiAccess
+        local={status.mode === 'local'}
+        mcp={Boolean(status.mcp_enabled)}
+        visitorKey={visitorKey}
+        customEndpoint={Boolean(visitorEndpoint)}
+        onSaveKey={key => updateVisitorKey(key, visitorEndpoint)}
+        onOpenKeySettings={() => setShowVisitorKey(true)}
+      />
+    </Modal>}
     {showModeHelp && <Modal title="搜索模式说明" close={() => setShowModeHelp(false)}>
       <div className="mode-help-modal">
+        <section className={`mode-help-card cg-help${cgMode ? ' current' : ''}`}>
+          <div className="mode-help-card-head">
+            <h4>描述找 CG</h4>
+            <span className="mode-help-tag recommended">推荐配密钥 · 也可免密钥</span>
+          </div>
+          <p><strong>适用场景：</strong>记得 CG 里的角色、画面细节或连续动作，或想按角色、版本、剧情找对应视频片段。</p>
+          <p><strong>怎么输入：</strong>直接描述画面或动作，例如 <code>桂乃芬直播，左侧飘过弹幕</code>、<code>金色 挥剑</code>；也可留空描述，只选下方「角色 / 版本 / 剧情」后点「应用筛选」直接浏览。命中后可放大截图、浏览附近镜头时间轴、复制文件名与时间，或点「查看剧情」跳回对应对白。</p>
+          <p className="mode-help-note">未填密钥时按关键词匹配；配置「🔑 语义密钥」后开启混合语义，按画面描述找 CG 更准。想让 AI 帮你搜剧情和找 CG，点击搜索栏下方的「✦ AI 接入」。{status.mcp_enabled && <a href="./mcp-guide" target="_blank" rel="noopener noreferrer">查看接入指南 ↗</a>}</p>
+        </section>
         <section className="mode-help-card">
           <div className="mode-help-card-head">
             <h4>描述找剧情</h4>
@@ -1077,18 +1288,10 @@ export default function App() {
           <p><strong>适用场景：</strong>记得一两句原台词、任务名字、版本号、角色名或玩家常用外号。</p>
           <p><strong>怎么输入：</strong>直接输入台词或词组，多个词可用<strong>空格隔开</strong>一起搜，例如 <code>生命因何而沉睡</code>、<code>三月七 星穹列车</code>；也支持常见外号（如搜 <code>老杨</code> 会同时搜 <code>瓦尔特</code>、搜 <code>萨姆</code> 会同时搜 <code>流萤</code>）。</p>
         </section>
-        <section className="mode-help-card">
-          <div className="mode-help-card-head">
-            <h4>错字容错</h4>
-            <span className="mode-help-tag">无需密钥</span>
-          </div>
-          <p><strong>适用场景：</strong>大致记得某句台词怎么说，但记混了个别字、中间漏了字或有错别字，用「精准关键词」搜不到时。</p>
-          <p><strong>怎么输入：</strong>至少输入 3 个字，例如把“生命因何而沉睡”记成 <code>生命因啥而沉睡</code> 也能找回原剧情。</p>
-        </section>
-        <p className="mode-help-summary">默认使用免密钥的「精准关键词」。日常使用建议：推荐「描述找剧情」，配置好「🔑 语义密钥」后描述你记得的情节；记得原话或人名时可切换到免密钥的「精准关键词」；记错字时切换「错字容错」。</p>
+        <p className="mode-help-summary">记得原话用「精准关键词」，记得情节用「描述找剧情」，想找视频片段用「描述找 CG」。</p>
       </div>
     </Modal>}
-    {showVisitorKey && <Modal title="配置语义搜索密钥" close={() => setShowVisitorKey(false)}><VisitorKeyForm initialKey={visitorKey} initialEndpoint={visitorEndpoint} model={status.embedding.index_model || 'BAAI/bge-m3'} save={updateVisitorKey} clear={() => updateVisitorKey('', '')} /></Modal>}
+    {showVisitorKey && <Modal title="配置语义搜索密钥" close={() => setShowVisitorKey(false)}><VisitorKeyForm initialKey={visitorKey} initialEndpoint={visitorEndpoint} model={(cgMode ? cgEmbedding : status.embedding).index_model || 'BAAI/bge-m3'} save={updateVisitorKey} clear={() => updateVisitorKey('', '')} /></Modal>}
     {showFeedback && <Modal title="意见反馈" close={() => setShowFeedback(false)}>
       <FeedbackModal
         full={Boolean(status.feedback?.full)}
