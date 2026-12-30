@@ -267,3 +267,100 @@ test('scene labels and trailing extra divider avoid clutter across storyline scr
     false,
   );
 });
+
+test('cross_script branches switch target scenes, support relay chains, and resolve hit lines backwards', () => {
+  // Mutual exclusive cross-script split (e.g. DS105480404 -> Story105480405 / Story105480406 -> DS105480407)
+  const splitModel = buildStoryModel([
+    line('404-opt-a', 0, '', { script: 'DS404', kind: 'option', trigger: 'branch-a' }),
+    line('404-opt-b', 0, '', { script: 'DS404', kind: 'option', trigger: 'branch-b' }),
+    line('404-a', 1, 'branch-a', { script: 'DS404' }),
+    line('404-b', 2, 'branch-b', { script: 'DS404' }),
+    line('405-body', 0, '', { script: 'Story405' }),
+    line('406-body', 0, '', { script: 'Story406' }),
+    line('407-end', 0, '', { script: 'DS407' }),
+  ], [
+    { script: 'DS404', source: 'branch-a', target: 'Story405', kind: 'cross_script' },
+    { script: 'DS404', source: 'branch-b', target: 'Story406', kind: 'cross_script' },
+  ]);
+  const defSplit = resolveFullMissionStory(splitModel);
+  assert.deepEqual(defSplit.groups.map(g => g.lines[0].id), ['404-opt-a', '404-a', '405-body', '407-end']);
+  const hitB = resolveFullMissionStory(splitModel, '406-body');
+  assert.equal(hitB.selections['404-opt-a'], '404-opt-b');
+  assert.deepEqual(hitB.groups.map(g => g.lines[0].id), ['404-opt-a', '404-b', '406-body', '407-end']);
+
+  // Chained cross-script through empty relay nodes (e.g. DS315 -> DS314 -> DS318 -> DS316)
+  const cinemaModel = buildStoryModel([
+    line('315-watch', 0, '', { script: 'DS315', kind: 'option', trigger: 'ToFullCG' }),
+    line('315-summary', 0, '', { script: 'DS315', kind: 'option', trigger: 'Summary' }),
+    line('315-summary-body', 1, 'Summary', { script: 'DS315' }),
+    line('314-cont', 0, '', { script: 'DS314', kind: 'option', trigger: 'ALL_END' }),
+    line('314-rest', 0, '', { script: 'DS314', kind: 'option', trigger: 'Rest' }),
+    line('314-rest-body', 1, 'Rest', { script: 'DS314' }),
+    line('318-part2', 0, '', { script: 'DS318' }),
+    line('316-after', 0, '', { script: 'DS316' }),
+  ], [
+    { script: 'DS315', source: 'ToFullCG', target: 'DS314', kind: 'cross_script' },
+    { script: 'DS314', source: 'Rest', target: 'ALL_END', kind: 'continuation' },
+    { script: 'DS314', source: 'ALL_END', target: 'DS318', kind: 'cross_script' },
+  ]);
+  const watchPath = resolveFullMissionStory(cinemaModel);
+  assert.deepEqual(watchPath.groups.map(g => g.lines[0].id), ['315-watch', '314-cont', '318-part2', '316-after']);
+  const restPath = resolveFullMissionStory(cinemaModel, '', { '314-cont': '314-rest' });
+  assert.deepEqual(restPath.groups.map(g => g.lines[0].id), ['315-watch', '314-cont', '314-rest-body', '318-part2', '316-after']);
+  const summaryPath = resolveFullMissionStory(cinemaModel, '', { '315-watch': '315-summary' });
+  assert.deepEqual(summaryPath.groups.map(g => g.lines[0].id), ['315-watch', '315-summary-body', '316-after']);
+  const hitPart2 = resolveFullMissionStory(cinemaModel, '318-part2');
+  assert.equal(hitPart2.selections['315-watch'], '315-watch');
+  assert.deepEqual(hitPart2.groups.map(g => g.lines[0].id), ['315-watch', '314-cont', '318-part2', '316-after']);
+});
+
+test('exhausted and loop_return edges expand multi-round questioning without stalling main progression', () => {
+  // Exhausted hub (e.g. DS105480310 Kafka 3 questions -> SelectedAll)
+  const kafkaModel = buildStoryModel([
+    line('intro', 0, ''),
+    line('q1', 1, 'hub', { kind: 'option', sentence_id: 's1', trigger: 'a1' }),
+    line('q2', 1, 'hub', { kind: 'option', sentence_id: 's2', trigger: 'a2' }),
+    line('q3', 1, 'hub', { kind: 'option', sentence_id: 's3', trigger: 'a3' }),
+    line('a1', 2, 'a1'),
+    line('a2', 3, 'a2'),
+    line('a3', 4, 'a3'),
+    line('after-all', 5, 'SelectedAll'),
+  ], [
+    { script: 'script-a', source: 'sequence:0', target: 'hub', kind: 'continuation' },
+    { script: 'script-a', source: 'a1', target: 'hub', kind: 'loop_return' },
+    { script: 'script-a', source: 'a2', target: 'hub', kind: 'loop_return' },
+    { script: 'script-a', source: 'a3', target: 'hub', kind: 'loop_return' },
+    { script: 'script-a', source: 'hub', target: 'SelectedAll', kind: 'exhausted' },
+  ]);
+  const defKafka = resolveFullMissionStory(kafkaModel);
+  assert.deepEqual(
+    defKafka.groups.map(g => g.segments[0].kind === 'choice' ? `${g.segments[0].choice.id}(${g.segments[0].choice.options.length})` : g.lines[0].id),
+    ['intro', 'q1(3)', 'a1', 'q1@2(2)', 'a2', 'q1@3(1)', 'a3', 'after-all'],
+  );
+  const reorderedKafka = resolveFullMissionStory(kafkaModel, '', { q1: 'q3' });
+  assert.deepEqual(
+    reorderedKafka.groups.map(g => g.segments[0].kind === 'choice' ? g.segments[0].choice.id : g.lines[0].id),
+    ['intro', 'q1', 'a3', 'q1@2', 'a1', 'q1@3', 'a2', 'after-all'],
+  );
+
+  // Mixed optional loop_return + advancing option (e.g. DS105480216 Option_268 / DS105480235 Option_39 -> Option_39_1)
+  const puzzleModel = buildStoryModel([
+    line('o1', 0, 'hub1', { kind: 'option', sentence_id: 's-money', trigger: 'r-money' }),
+    line('o2', 0, 'hub1', { kind: 'option', sentence_id: 's-bat', trigger: 'r-bat' }),
+    line('r-money', 1, 'r-money'),
+    line('r-bat', 2, 'r-bat'),
+    line('o1b', 3, 'hub2', { kind: 'option', sentence_id: 's-money', trigger: 'r-money' }),
+    line('o2b', 3, 'hub2', { kind: 'option', sentence_id: 's-bat', trigger: 'r-bat' }),
+    line('giveup', 3, 'hub2', { kind: 'option', sentence_id: 's-giveup', trigger: 'advance' }),
+    line('advance', 4, 'advance'),
+  ], [
+    { script: 'script-a', source: 'r-money', target: 'hub2', kind: 'loop_return' },
+    { script: 'script-a', source: 'r-bat', target: 'hub2', kind: 'loop_return' },
+  ]);
+  const defPuzzle = resolveFullMissionStory(puzzleModel);
+  assert.deepEqual(defPuzzle.groups.map(g => g.node), ['hub1', 'r-money', 'hub2', 'advance']);
+  const hub2Choice = defPuzzle.groups[2].segments[0];
+  assert.equal(hub2Choice.kind, 'choice');
+  assert.deepEqual(hub2Choice.choice.options.map(o => o.sentence_id), ['s-bat', 's-giveup']);
+  assert.equal(defPuzzle.selections[hub2Choice.choice.id], 'giveup');
+});

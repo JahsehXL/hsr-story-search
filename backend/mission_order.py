@@ -290,6 +290,231 @@ class _SourceReader:
                     yield path.relative_to(self._dir_root).as_posix()
 
 
+def _reviewed_48_order(mid: str, scripts: list[str]) -> dict[str, tuple[float, str]]:
+    """Use client-group + BWIKI verified scene order for 4.8 main story once performance scripts exist."""
+    reviewed_main: dict[str, list[str]] = {
+        "1054800": [
+            "Config/Level/Mission/1054800/Act/Act105480099.json",
+            "Story/Discussion/Mission/1054800/DS105480000.json",
+            "Recovered/Mission/1054800/1580001.json",
+            "Config/Level/Mission/1054804/Act/Act105480417.json",
+            "Config/Level/Mission/1054804/Act/Act105480416.json",
+            "Story/Discussion/Mission/1054800/DS105480002.json::timeline-1580002",
+            "Story/Discussion/Mission/1054800/DS105480003.json::timeline-1580003",
+            "Story/Discussion/Mission/1054800/DS105480004.json::timeline-1580004",
+            "Config/Level/Mission/1054800/Act/Act105480005.json",
+            "Story/Discussion/Mission/1054800/DS105480006.json::timeline-1580006",
+            "Config/Level/Mission/1054800/Act/Act105480008.json",
+            "Config/Level/Mission/1054800/Act/Act105480009.json",
+            "Config/Level/Mission/1054800/Act/Act105480010.json",
+            "Config/Level/Mission/1054800/Act/Act105480011.json",
+            "Config/Level/Mission/1054800/Act/Act105480013.json",
+            "Config/Level/Mission/1054800/Act/Act105480007.json",
+            "Story/Discussion/Mission/1054800/DS105480021.json::timeline-1580021",
+            "Story/Mission/1054800/Story105480014.json",
+            "Story/Discussion/Mission/1054800/DS105480015.json",
+            "Config/Level/Mission/1054800/Act/Act105480016.json",
+            "Story/Discussion/Mission/1054800/DS105480017.json",
+            "Story/Discussion/Mission/1054800/DS105480018.json",
+            "Config/Level/Mission/1054800/Act/Act105480020.json",
+            "Story/Discussion/Mission/1054800/DS105480019.json",
+        ],
+        "1054802": [
+            "Story/Discussion/Mission/1054802/DS105480200.json",
+            "Recovered/Mission/1054802/1580201.json",
+            "Story/Discussion/Mission/1054802/DS105480205.json",
+            "Recovered/Mission/1054802/1580202.json",
+            "Recovered/Mission/1054802/1580203.json",
+            "Recovered/Mission/1054802/1580204.json",
+            "Recovered/Mission/1054802/1580206.json",
+            "Story/Discussion/Mission/1054802/DS105480207.json",
+            "Story/Mission/1054802/Story105480250.json",
+            "Recovered/Mission/1054802/1580208.json",
+            "Recovered/Mission/1054802/1580209.json",
+            "Story/Discussion/Mission/1054802/DS105480210.json",
+            "Recovered/Mission/1054802/1580211.json",
+            "Recovered/Mission/1054802/1580212.json",
+            "Story/Discussion/Mission/1054802/DS105480213.json",
+            "Story/Discussion/Mission/1054802/DS105480214.json",
+            "Story/Discussion/Mission/1054802/DS105480214.json::timeline-1580214",
+            "Story/Discussion/Mission/1054802/DS105480215.json::timeline-1580215",
+            "Story/Discussion/Mission/1054802/DS105480216.json",
+            "Recovered/Mission/1054802/1580217.json",
+            "Recovered/Mission/1054802/1580218.json",
+            "Recovered/Mission/1054802/1580219.json",
+            "Story/Discussion/Mission/1054802/DS105480221.json",
+            "Recovered/Mission/1054802/1580220.json",
+            "Recovered/Mission/1054802/1580222.json",
+            "Story/Discussion/Mission/1054802/DS105480223.json",
+            "Recovered/Mission/1054802/1580224.json",
+            "Recovered/Mission/1054802/1580225.json",
+            "Recovered/Mission/1054802/1580226.json",
+            "Recovered/Mission/1054802/1580227.json",
+            "Story/Discussion/Mission/1054802/DS105480230.json",
+            "Recovered/Mission/1054802/1580231.json",
+            "Recovered/Mission/1054802/1580228.json",
+            "Recovered/Mission/1054802/1580229.json",
+            "Recovered/Mission/1054802/1580232.json",
+            "Story/Discussion/Mission/1054802/DS105480233.json::timeline-1580233",
+            "Story/Discussion/Mission/1054802/DS105480235.json",
+            "Recovered/Mission/1054802/1580236.json",
+            "Recovered/Mission/1054802/1580238.json",
+            "Story/Discussion/Mission/1054802/DS105480237.json::timeline-1580237",
+            "Story/Discussion/Mission/1054802/DS105480242.json",
+            "Recovered/Mission/1054802/1580243.json",
+            "Recovered/Mission/1054802/1580239.json",
+            "Recovered/Mission/1054802/1580240.json",
+            "Recovered/Mission/1054802/1580241.json",
+            "Recovered/Mission/1054802/1580244.json",
+            "Recovered/Mission/1054802/1580415.json",
+            "Story/Discussion/Mission/1054802/DS105480260.json",
+            "Story/Discussion/Mission/1054802/DS105480261.json",
+            "Story/Discussion/Mission/1054802/DS105480246.json::timeline-1580246",
+        ],
+        "1054803": [
+            "Story/Discussion/Mission/1054803/DS105480300.json",
+            "Recovered/Mission/1054803/1580301.json",
+            "Config/Level/Mission/1054803/Act/Act105480302.json",
+            "Story/Mission/1054803/Story105480303.json",
+            "Story/Discussion/Mission/1054803/DS105480304.json",
+            "Story/Mission/1054803/Story105480320.json",
+            "Config/Level/Mission/1054803/Act/Act105480305.json",
+            "Recovered/Mission/1054803/1580306.json",
+            "Recovered/Mission/1054803/1580307.json",
+            "Config/Level/Mission/1054803/Act/Act105480308.json",
+            "Story/Mission/1054803/Story105480309.json",
+            "Story/Discussion/Mission/1054803/DS105480310.json",
+            "Story/Discussion/Mission/1054803/DS105480311.json",
+            "Story/Discussion/Mission/1054803/DS105480312.json",
+            "Recovered/Mission/1054803/1580313.json",
+            "Story/Discussion/Mission/1054803/DS105480315.json",
+            "Story/Discussion/Mission/1054803/DS105480314.json",
+            "Story/Discussion/Mission/1054803/DS105480318.json",
+            "Story/Discussion/Mission/1054803/DS105480316.json",
+            "Config/Level/Mission/1054803/Act/Act105480317.json",
+        ],
+        "1054804": [
+            "Story/Discussion/Mission/1054804/DS105480400.json",
+            "Story/Discussion/Mission/1054804/DS105480401.json",
+            "Story/Discussion/Mission/1054804/DS105480403.json::timeline-1580403",
+            "Config/Level/Mission/1054804/Act/Act105480419.json",
+            "Story/Discussion/Mission/1054804/DS105480404.json",
+            "Story/Mission/1054804/Story105480405.json::timeline-1580405",
+            "Story/Mission/1054804/Story105480406.json::timeline-1580406",
+            "Story/Discussion/Mission/1054804/DS105480407.json",
+            "Config/Level/Mission/1054804/Act/Act105480408.json",
+        ],
+        "8048117": [
+            "Message/Mission/8048117/Message1510001.json",
+            "Config/Level/Mission/8048117/Mission_804811702.json",
+            "Story/Discussion/Mission/8048117/DS804811701.json",
+            "Config/Level/Mission/8048117/Act/Act804811702.json",
+            "Story/Discussion/Mission/8048117/DS804811703.json",
+            "Story/Mission/8048117/Story804811704.json",
+            "Config/Level/Mission/8048117/Act/Act804811739.json",
+            "Story/Discussion/Mission/8048117/DS804811705.json",
+            "Story/Discussion/Mission/8048117/DS804811706.json",
+            "Story/Discussion/Mission/8048117/DS804811707.json",
+            "Verified/Mission/8048117/8411710.json",
+            "Story/Discussion/Mission/8048117/DS804811708.json::timeline-8411708",
+            "Config/Level/Mission/8048117/Act/Act804811709.json",
+            "Story/Discussion/Mission/8048117/DS804811711.json",
+            "Story/Discussion/Mission/8048117/DS804811712.json",
+            "Story/Discussion/Mission/8048117/DS804811713.json",
+            "Story/Discussion/Mission/8048117/DS804811714.json",
+            "Config/Level/Mission/8048117/Act/Act804811715.json",
+            "Story/Discussion/Mission/8048117/DS804811716.json::timeline-8411716",
+            "Story/Discussion/Mission/8048117/DS804811717.json",
+            "Story/Discussion/Mission/8048117/DS804811718.json",
+            "Story/Discussion/Mission/8048117/DS804811719.json",
+            "Story/Mission/8048117/Story804811720.json",
+            "Story/Discussion/Mission/8048117/DS804811721.json",
+            "Story/Discussion/Mission/8048117/DS804811722.json::timeline-8411722",
+            "Story/Discussion/Mission/8048117/DS804811723.json",
+        ],
+        "8048120": [
+            "Story/Discussion/Mission/8048117/DS804811724.json",
+            "Story/Discussion/Mission/8048117/DS804811725.json",
+            "Story/Discussion/Mission/8048117/DS804811726.json",
+        ],
+        "8048121": [
+            "Story/Discussion/Mission/8048117/DS804811727.json",
+            "Story/Discussion/Mission/8048117/DS804811728.json",
+            "Story/Discussion/Mission/8048117/DS804811729.json",
+            "Story/Discussion/Mission/8048117/DS804811730.json",
+            "Story/Discussion/Mission/8048117/DS804811731.json::timeline-8411731",
+            "Story/Mission/8048117/Story804811732.json",
+            "Config/Level/Mission/8048117/Act/Act804811733.json",
+            "Story/Discussion/Mission/8048117/DS804811734.json",
+        ],
+        "8048118": [
+            "Verified/Mission/8048118/8411735.json",
+            "Message/Mission/8048118/Message1510101.json",
+            "Story/Discussion/Mission/8048117/DS804811736.json",
+            "Story/Discussion/Mission/8048117/DS804811737.json",
+            "Story/Discussion/Mission/8048117/DS804811738.json::timeline-8411738",
+            "Config/Level/Mission/8048117/Act/Act804811740.json",
+        ],
+        "8048119": [
+            "Story/Discussion/Mission/8048117/DS804811744.json",
+            "Story/Discussion/Mission/8048117/DS804811745.json",
+            "Story/Discussion/Mission/8048117/DS804811746.json",
+            "Story/Discussion/Mission/8048117/DS804811747.json",
+            "Config/Level/Mission/8048117/Act/Act804811750.json",
+            "Config/Level/Mission/8048117/Act/Act804811753.json",
+        ],
+    }
+    reviewed_optional: dict[str, list[str]] = {
+        "1054802": ["Recovered/Mission/1054802/1580414.json"],
+        "8048117": [
+            "Story/Discussion/Mission/8048117/DS804811740.json",
+            "Story/Discussion/Mission/8048117/DS804811741.json",
+            "Story/Discussion/Mission/8048117/DS804811742.json",
+            "Config/Level/Mission/8048117/Act/Act804811748.json",
+            "Config/Level/Mission/5014801/Act/Act501480100.json",
+            "Config/Level/Mission/8048117/Act/Act804811749.json",
+            "Config/Level/Mission/8048117/Act/Act804811751.json",
+            "Config/Level/Mission/8048117/Act/Act804811752.json",
+            "Story/Discussion/Mission/8048117/DS804811754.json",
+            "Config/Level/Mission/8048117/Act/Act804811755.json",
+            "Config/Level/Mission/8048117/Act/Act804811758.json",
+            "Config/Level/Mission/8048117/Act/Act804811759.json",
+            "Config/Level/Mission/8048117/Act/Act804811760.json",
+        ],
+        "8048120": [
+            "Story/Discussion/Mission/8048117/DS804811743.json",
+            "Config/Level/Mission/8048117/Act/Act804811761.json",
+        ],
+        "8048121": [
+            "Config/Level/Mission/8048117/Act/Act804811756.json",
+            "Config/Level/Mission/8048117/Act/Act804811762.json",
+            "Config/Level/Mission/8048117/Act/Act804811763.json",
+            "Config/Level/Mission/8048117/Act/Act804811764.json",
+        ],
+        "8048118": [
+            "Config/Level/Mission/8048117/Act/Act804811765.json",
+            "Config/Level/Mission/8048117/Act/Act804811766.json",
+        ],
+    }
+    if mid not in reviewed_main:
+        return {}
+    script_set = set(scripts)
+    present_main = [sc for sc in reviewed_main[mid] if sc in script_set]
+    present_opt = [sc for sc in reviewed_optional.get(mid, ()) if sc in script_set]
+    # Only activate when real DS/Story performance scripts are present (not early recovered-only export).
+    if not any(sc.startswith("Story/") for sc in (*present_main, *present_opt)):
+        return {}
+    ranks: dict[str, tuple[float, str]] = {
+        sc: (float(i), "reviewed_48_order") for i, sc in enumerate(present_main, 1)
+    }
+    opt_rank = float(len(present_main)) + 1.0
+    for sc in present_opt:
+        if sc not in ranks:
+            ranks[sc] = (opt_rank, OPTIONAL_SUB_MISSION)
+            opt_rank += 1.0
+    return ranks
+
+
 def _early_48_order(mid: str, scripts: list[str]) -> dict[str, tuple[float, str]]:
     """Only use the first 4.8 export's grouping until real scene scripts arrive."""
     # Partial mission graph ranks pull isolated hints ahead of the opening scenes.
@@ -640,9 +865,9 @@ class _MissionOrderBuilder:
                     walk(node.get("DefaultTask"))
                 return
 
-            if node_type == "TriggerPerformance":
-                pid_int = _extract_int(node.get("PerformanceID"))
-                ptype = str(node.get("PerformanceType", ""))
+            if node_type in ("TriggerPerformance", "NONAIBLAJKA"):
+                pid_int = _extract_int(node.get("PerformanceID") if node_type == "TriggerPerformance" else node.get("HNPDLANHONH"))
+                ptype = str(node.get("PerformanceType", "") if node_type == "TriggerPerformance" else node.get("DNGFHOEACBI", ""))
                 if pid_int is not None and ptype == "PlayVideo":
                     pp = self.perf_map.get(("PlayVideo", str(pid_int)))
                     if pp:
@@ -922,9 +1147,13 @@ class _MissionOrderBuilder:
         orders: dict[str, dict[str, tuple[float, str]]] = {}
 
         for mid, scripts in mission_scripts.items():
-            if mid.startswith("10548") and (provisional := _early_48_order(mid, scripts)):
-                orders[mid] = provisional
-                continue
+            if mid.startswith("10548") or mid in {"8048117", "8048118", "8048119", "8048120", "8048121"}:
+                if reviewed := _reviewed_48_order(mid, scripts):
+                    orders[mid] = reviewed
+                    continue
+                if mid.startswith("10548") and (provisional := _early_48_order(mid, scripts)):
+                    orders[mid] = provisional
+                    continue
             # 《死亡蕉社》的并行关卡组会把第六幕排到第二幕前。仅在十幕齐全时
             # 使用已核对的配音顺序，保留其他来源及后续新增脚本的任务图排序。
             if mid == "1034212":

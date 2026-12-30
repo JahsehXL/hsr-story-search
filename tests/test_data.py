@@ -1593,7 +1593,7 @@ if __name__ == "__main__":
 
 
 def test_first_48_order_retires_when_scene_scripts_change():
-    from backend.mission_order import _early_48_order
+    from backend.mission_order import _early_48_order, _reviewed_48_order
 
     mid = "1054802"
     groups = [f"Recovered/Mission/{mid}/15802{i:02d}.json" for i in range(47) if i != 34]
@@ -1602,3 +1602,95 @@ def test_first_48_order_retires_when_scene_scripts_change():
     assert all(source == "provisional_48" for _, source in order.values())
     assert not _early_48_order(mid, groups[:-1])
     assert not _early_48_order(mid, groups + [f"Story/Mission/{mid}/Story105480250.json"])
+    assert not _reviewed_48_order(mid, groups)
+    reviewed = _reviewed_48_order(mid, [
+        "Story/Discussion/Mission/1054802/DS105480200.json",
+        "Story/Discussion/Mission/1054802/DS105480205.json",
+        "Recovered/Mission/1054802/1580202.json",
+        "Recovered/Mission/1054802/1580414.json",
+    ])
+    assert reviewed["Story/Discussion/Mission/1054802/DS105480205.json"][0] < reviewed["Recovered/Mission/1054802/1580202.json"][0]
+    assert reviewed["Recovered/Mission/1054802/1580414.json"][1] == "optional_sub_mission"
+
+
+def test_verified_message_section_and_cross_script_edges(tmp_path):
+    root = tmp_path / "src"
+    def write(rel, obj):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+
+    write("TextMap/TextMapCHS.json", {
+        "1": "「祂」的盲点", "2": "开拓", "3": "二相乐园",
+        "10": "丹恒", "11": "开拓者",
+        "100": "前段台词", "101": "后段台词",
+        "200": "你没事吧？", "201": "没事", "202": "我没事。", "203": "我在对面", "204": "我在对面。", "205": "注意安全。",
+        "300": "仿佛昔日又重来", "301": "前往无名域。", "302": "决定好了。", "303": "再犹豫片刻。", "304": "再想想。",
+        "305": "果断前进。", "306": "犹豫并无意义。",
+    })
+    write("ExcelOutput/MainMission.json", [
+        {"MainMissionID": 1054802, "Name": {"Hash": 1}, "WorldID": 1, "ChapterID": 1, "Type": "Main"},
+        {"MainMissionID": 1054804, "Name": {"Hash": 300}, "WorldID": 1, "ChapterID": 1, "Type": "Main"},
+    ])
+    write("ExcelOutput/MissionChapterConfig.json", [{"ID": 1, "ChapterName": {"Hash": 2}, "StageName": {"Hash": 3}}])
+    write("ExcelOutput/WorldDataConfig.json", [{"ID": 1, "WorldName": {"Hash": 3}}])
+    write("ExcelOutput/TalkSentenceConfig.json", [
+        {"TalkSentenceID": 158021400, "TalkSentenceText": {"Hash": 100}, "TextmapTalkSentenceName": {"Hash": 11}},
+        {"TalkSentenceID": 158021404, "TalkSentenceText": {"Hash": 101}, "TextmapTalkSentenceName": {"Hash": 11}},
+        {"TalkSentenceID": 158040402, "TalkSentenceText": {"Hash": 301}},
+        {"TalkSentenceID": 158040403, "TalkSentenceText": {"Hash": 302}, "TextmapTalkSentenceName": {"Hash": 11}},
+        {"TalkSentenceID": 158040408, "TalkSentenceText": {"Hash": 303}},
+        {"TalkSentenceID": 158040409, "TalkSentenceText": {"Hash": 304}, "TextmapTalkSentenceName": {"Hash": 11}},
+        {"TalkSentenceID": 158040500, "TalkSentenceText": {"Hash": 305}, "TextmapTalkSentenceName": {"Hash": 11}},
+        {"TalkSentenceID": 158040600, "TalkSentenceText": {"Hash": 306}, "TextmapTalkSentenceName": {"Hash": 11}},
+    ])
+    write("ExcelOutput/PerformanceDS.json", [
+        {"PerformanceID": 105480214, "PerformancePath": "Story/Discussion/Mission/1054802/DS105480214.json"},
+        {"PerformanceID": 105480404, "PerformancePath": "Story/Discussion/Mission/1054804/DS105480404.json"},
+    ])
+    write("ExcelOutput/PerformanceC.json", [
+        {"PerformanceID": 105480405, "PerformancePath": "Story/Mission/1054804/Story105480405.json"},
+        {"PerformanceID": 105480406, "PerformancePath": "Story/Mission/1054804/Story105480406.json"},
+    ])
+    write("ExcelOutput/MessageContactsConfig.json", [{"ID": 1002, "Name": {"Hash": 10}}])
+    write("ExcelOutput/MessageSectionConfig.json", [{"ID": 1509601, "StartMessageItemIDList": [150960100]}])
+    write("ExcelOutput/MessageItemConfig.json", [
+        {"ID": 150960100, "SectionID": 1509601, "ContactsID": 1002, "Sender": "NPC", "ItemType": "Text", "MainText": {"Hash": 200}, "NextItemIDList": [150960101, 150960102]},
+        {"ID": 150960101, "SectionID": 1509601, "ContactsID": 1002, "Sender": "Player", "ItemType": "Text", "OptionText": {"Hash": 201}, "MainText": {"Hash": 202}, "NextItemIDList": [150960103]},
+        {"ID": 150960102, "SectionID": 1509601, "ContactsID": 1002, "Sender": "Player", "ItemType": "Text", "OptionText": {"Hash": 203}, "MainText": {"Hash": 204}, "NextItemIDList": [150960103]},
+        {"ID": 150960103, "SectionID": 1509601, "ContactsID": 1002, "Sender": "NPC", "ItemType": "Text", "MainText": {"Hash": 205}, "NextItemIDList": []},
+    ])
+    write("Story/Discussion/Mission/1054802/DS105480214.json", {"OnStartSequece": [{"TaskList": [
+        {"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "Story/Discussion/Mission/1054802/DS10548021401.playable"},
+        {"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "Story/Discussion/Mission/1054802/DS10548021402.playable"},
+    ]}]})
+    write("Story/Discussion/Mission/1054804/DS105480404.json", {"OnStartSequece": [
+        {"TaskList": [{"$type": "RPG.GameCore.PlayOptionTalk", "OptionList": [
+            {"TalkSentenceID": 158040402, "TriggerCustomString": "TalkSentence_158040403"},
+            {"TalkSentenceID": 158040408, "TriggerCustomString": "TalkSentence_158040409"},
+        ]}]},
+        {"TaskList": [{"$type": "RPG.GameCore.WaitCustomString", "CustomString": {"Value": "TalkSentence_158040403"}}]},
+        {"TaskList": [{"$type": "RPG.GameCore.WaitCustomString", "CustomString": {"Value": "TalkSentence_158040409"}}]},
+    ]})
+    write("Story/Mission/1054804/Story105480405.json", {"OnStartSequece": [{"TaskList": [
+        {"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "Story/Mission/1054804/Story10548040501.playable"},
+    ]}]})
+    write("Story/Mission/1054804/Story105480406.json", {"OnStartSequece": [{"TaskList": [
+        {"$type": "RPG.GameCore.PlayTimeline", "TimelineName": "Story/Mission/1054804/Story10548040601.playable"},
+    ]}]})
+
+    db = tmp_path / "m48.db"
+    import_data(root, db)
+    m2 = get_mission(db, "1054802")
+    assert any(l["kind"] == "message" and l["speaker"] == "丹恒" for l in m2["lines"])
+    assert sum(l["kind"] == "message_option" for l in m2["lines"]) == 2
+    assert any(l["branch"] == "post_msg:1509601" and l["sentence_id"] == "158021404" for l in m2["lines"])
+    assert any(e["source"] == "sequence:0" and e["target"] == "msg:150960100" for e in m2["edges"])
+    assert any(e["source"] == "msg:150960103" and e["target"] == "post_msg:1509601" for e in m2["edges"])
+
+    m4 = get_mission(db, "1054804")
+    cross = {(e["source"], e["target"]) for e in m4["edges"] if e["kind"] == "cross_script"}
+    assert cross == {
+        ("TalkSentence_158040403", "Story/Mission/1054804/Story105480405.json::timeline-1580405"),
+        ("TalkSentence_158040409", "Story/Mission/1054804/Story105480406.json::timeline-1580406"),
+    }

@@ -2192,5 +2192,110 @@
       "8544142642827572783"
     ],
     "sha256": "502e0a1006749e11a7357a336081e9025b13ce120de0b349125d41bd0243886b"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act3100.json": {
+    "video_ids": [
+      5619
+    ],
+    "source": "srt",
+    "hashes": [
+      "20782276535785547",
+      "7057965924480202097",
+      "12978010061502851764"
+    ],
+    "sha256": "f01e61646fd6f93c8f1e3294fe4ca625042a6101c08cfacc57041488a3642e07"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act680_Caption.json": {
+    "video_ids": [
+      5622
+    ],
+    "source": "srt",
+    "hashes": [
+      "3270617195031891645"
+    ],
+    "sha256": "03c08a0466873fede5189a90205a023418e5f594d70823bf0a326b7c14010c8c"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act690_Caption.json": {
+    "video_ids": [
+      5623
+    ],
+    "source": "srt",
+    "hashes": [
+      "14259250588563877225",
+      "12360098599097876544",
+      "9504372481037610646",
+      "18317348208941863519",
+      "7984272946402897687",
+      "14610280071883433207",
+      "3798310458415267813"
+    ],
+    "sha256": "6c10262d5936b404e8fbf4b105f0abc9412203a7338c713790204052bf1dd284"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act700_Caption.json": {
+    "video_ids": [
+      5624
+    ],
+    "source": "srt",
+    "hashes": [
+      "16796947330568844072",
+      "4230505142192803016",
+      "4396005281483348282",
+      "383072844070191531",
+      "4170701343658301195",
+      "4360584023436267132",
+      "7035727379752046189"
+    ],
+    "sha256": "bcd47a4b5f20e848b44017bf95f90f15f18b3d7dba6f842e3d4e341a912b1a56"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act710_Caption.json": {
+    "video_ids": [
+      5625
+    ],
+    "source": "srt",
+    "hashes": [
+      "1651869392519049167",
+      "9067182040395237280",
+      "15041653978080778537"
+    ],
+    "sha256": "29ee4597584d72a2ad0a4a77fab6622bc285206afb7b0da6dc06871a16cf1530"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act720_Caption.json": {
+    "video_ids": [
+      5626
+    ],
+    "source": "srt",
+    "hashes": [
+      "6764562138445703611",
+      "1042170938837096664",
+      "14632175316076190977",
+      "15139221869794624146"
+    ],
+    "sha256": "0d6d57cc73129295d1afa62fe1416f51e08d11b765f31383d972ebf029fc4e08"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act740_Caption.json": {
+    "video_ids": [
+      5621
+    ],
+    "source": "srt",
+    "hashes": [
+      "10214351118975047043",
+      "15262975984506760749",
+      "14231924033147585698"
+    ],
+    "sha256": "ce59770a663e2a79b2b33677d39acfe926e7abcf4266f0e4e634590484b81473"
+  },
+  "Config/CutSceneCaption/CS_Chap05_Act750_Caption.json": {
+    "video_ids": [
+      5620
+    ],
+    "source": "srt",
+    "hashes": [
+      "12640334873693896192",
+      "8301329208428632714",
+      "17359724979318184871",
+      "4718563392751732651",
+      "5379880849296768773"
+    ],
+    "sha256": "6b5d047d30f493be4e3c95608ff6250f45bf8b08a01f603a45941499732361c5"
   }
 }

@@ -3,6 +3,9 @@ import type { DialogueLine, MissionResponse } from './types.ts';
 export interface ChoiceSet {
   id: string;
   options: DialogueLine[];
+  round?: number;
+  exhausted?: boolean;
+  isMessage?: boolean;
 }
 
 export type StorySegment = { kind: 'dialogue'; lines: DialogueLine[] } | { kind: 'choice'; choice: ChoiceSet };
@@ -24,6 +27,7 @@ export function storyBlocks(segments: StorySegment[]): StorySegment[] {
 
 export interface StoryGroup {
   key: string;
+  instanceKey?: string;
   script: string;
   branch: string;
   node: string;
@@ -33,6 +37,7 @@ export interface StoryGroup {
   altSlot?: string;
   altTag?: string;
   altKind?: 'cond' | 'rand';
+  crossScriptFrom?: string;
 }
 
 export interface StoryModel {
@@ -43,6 +48,11 @@ export interface StoryModel {
   parents: Map<string, { group: StoryGroup; choice: ChoiceSet; option: DialogueLine }[]>;
   continuations: Map<string, string[]>;
   altGroups: Map<string, StoryGroup[]>;
+  crossScripts: Map<string, string[]>;
+  crossScriptTargets: Set<string>;
+  exhausted: Map<string, string[]>;
+  loopReturns: Map<string, string[]>;
+  loopHubs: Set<string>;
 }
 
 const altBranchPattern = /^(.+#alt:\d+)#((?:cond|rand):\d+(?:#(?:cond|rand):\d+)*)$/;
@@ -116,13 +126,28 @@ export function buildStoryModel(lines: DialogueLine[], edges: MissionResponse['e
     const previous = group.segments[group.segments.length - 1];
     if (line.kind.includes('option')) {
       if (previous?.kind === 'choice' && Math.floor(previous.choice.options[0].position / 100) === Math.floor(line.position / 100)) previous.choice.options.push(line);
-      else group.segments.push({ kind: 'choice', choice: { id: line.id, options: [line] } });
+      else group.segments.push({ kind: 'choice', choice: { id: line.id, options: [line], ...(line.kind === 'message_option' ? { isMessage: true } : {}) } });
     } else if (previous?.kind === 'dialogue') previous.lines.push(line);
     else group.segments.push({ kind: 'dialogue', lines: [line] });
   }
-  const model: StoryModel = { groups, byKey: new Map(), byLine: new Map(), byBranch: new Map(), parents: new Map(), continuations: new Map(), altGroups: new Map() };
+  const model: StoryModel = {
+    groups,
+    byKey: new Map(),
+    byLine: new Map(),
+    byBranch: new Map(),
+    parents: new Map(),
+    continuations: new Map(),
+    altGroups: new Map(),
+    crossScripts: new Map(),
+    crossScriptTargets: new Set(),
+    exhausted: new Map(),
+    loopReturns: new Map(),
+    loopHubs: new Set(),
+  };
+  const presentScripts = new Set<string>();
   const rawAltGroups = new Map<string, StoryGroup[]>();
   for (const group of groups) {
+    presentScripts.add(group.script);
     model.byKey.set(group.key, group);
     const key = branchKey(group.script, group.node);
     model.byBranch.set(key, [...(model.byBranch.get(key) || []), group]);
@@ -139,25 +164,66 @@ export function buildStoryModel(lines: DialogueLine[], edges: MissionResponse['e
     }
   }
   const relays = new Map<string, Set<string>>();
+  const rawCross = new Map<string, Set<string>>();
+  const rawExhausted = new Map<string, Set<string>>();
+  const rawLoopReturns = new Map<string, Set<string>>();
   for (const edge of edges) {
-    if (edge.kind !== 'continuation') continue;
     const key = branchKey(edge.script, edge.source);
-    if (!relays.has(key)) relays.set(key, new Set());
-    relays.get(key)!.add(edge.target);
+    if (edge.kind === 'continuation') {
+      if (!relays.has(key)) relays.set(key, new Set());
+      relays.get(key)!.add(edge.target);
+    } else if (edge.kind === 'cross_script') {
+      if (presentScripts.has(edge.script) && presentScripts.has(edge.target)) {
+        if (!rawCross.has(key)) rawCross.set(key, new Set());
+        rawCross.get(key)!.add(edge.target);
+        model.crossScriptTargets.add(edge.target);
+      }
+    } else if (edge.kind === 'exhausted') {
+      if (!rawExhausted.has(key)) rawExhausted.set(key, new Set());
+      rawExhausted.get(key)!.add(edge.target);
+      model.loopHubs.add(key);
+    } else if (edge.kind === 'loop_return') {
+      if (!rawLoopReturns.has(key)) rawLoopReturns.set(key, new Set());
+      rawLoopReturns.get(key)!.add(edge.target);
+      model.loopHubs.add(branchKey(edge.script, edge.target));
+    }
   }
-  for (const [source, targets] of relays) {
-    const [script] = JSON.parse(source) as [string, string];
-    const pending = [...targets];
+  const allSources = new Set<string>([...relays.keys(), ...rawCross.keys()]);
+  for (const source of allSources) {
+    const [script, sourceNode] = JSON.parse(source) as [string, string];
+    const pending = [...(relays.get(source) || [])];
     const visited = new Set<string>();
     const destinations = new Set<string>();
+    const crossDests = new Set<string>(rawCross.get(source) || []);
     for (const node of pending) {
       if (visited.has(node)) continue;
       visited.add(node);
       const key = branchKey(script, node);
-      if (model.byBranch.has(key)) destinations.add(node);
-      else pending.push(...(relays.get(key) || []));
+      if (model.byBranch.has(key)) {
+        destinations.add(node);
+      } else {
+        for (const dstScript of rawCross.get(key) || []) crossDests.add(dstScript);
+        pending.push(...(relays.get(key) || []));
+      }
     }
-    model.continuations.set(source, [...destinations]);
+    if (destinations.size || relays.has(source)) {
+      model.continuations.set(source, [...destinations]);
+    }
+    if (crossDests.size) {
+      model.crossScripts.set(source, [...crossDests]);
+    } else if (rawCross.has(branchKey(script, sourceNode))) {
+      model.crossScripts.set(source, [...rawCross.get(branchKey(script, sourceNode))!]);
+    }
+  }
+  for (const [source, targets] of rawExhausted) {
+    const [script] = JSON.parse(source) as [string, string];
+    const resolved = [...targets].flatMap(target =>
+      model.byBranch.has(branchKey(script, target)) ? [target] : (model.continuations.get(branchKey(script, target)) || [])
+    );
+    if (resolved.length) model.exhausted.set(source, [...new Set(resolved)]);
+  }
+  for (const [source, targets] of rawLoopReturns) {
+    model.loopReturns.set(source, [...targets]);
   }
   for (const group of groups) {
     for (const segment of group.segments) {
@@ -182,6 +248,7 @@ export function resolveFullMissionStory(
   customAltSelections: Record<string, string> = {},
 ) {
   const reverseContinuations = new Map<string, string[]>();
+  const reverseCrossScripts = new Map<string, { script: string; node: string; choice?: ChoiceSet; option?: DialogueLine; group?: StoryGroup }[]>();
   const childTargets = new Set<string>();
   const entryTargets = new Set<string>();
   const neighbors = new Map<string, Set<string>>();
@@ -220,6 +287,49 @@ export function resolveFullMissionStory(
       }
     }
   }
+  for (const [sourceKey, targets] of model.exhausted.entries()) {
+    const [script, sourceNode] = JSON.parse(sourceKey) as [string, string];
+    for (const target of targets) {
+      const targetKey = branchKey(script, target);
+      if (targetKey !== sourceKey) {
+        connect(sourceKey, targetKey);
+        childTargets.add(targetKey);
+        const list = reverseContinuations.get(targetKey) || [];
+        if (!list.includes(sourceNode)) reverseContinuations.set(targetKey, [...list, sourceNode]);
+      }
+    }
+  }
+  for (const [sourceKey, targets] of model.loopReturns.entries()) {
+    const [script] = JSON.parse(sourceKey) as [string, string];
+    for (const target of targets) {
+      const targetKey = branchKey(script, target);
+      connect(sourceKey, targetKey);
+      if (targetKey !== sourceKey) childTargets.add(targetKey);
+    }
+  }
+  for (const [sourceKey, dstScripts] of model.crossScripts.entries()) {
+    const [script, sourceNode] = JSON.parse(sourceKey) as [string, string];
+    if (model.byBranch.has(sourceKey)) {
+      for (const dstScript of dstScripts) {
+        const list = reverseCrossScripts.get(dstScript) || [];
+        list.push({ script, node: sourceNode });
+        reverseCrossScripts.set(dstScript, list);
+      }
+    }
+  }
+  for (const group of model.groups) {
+    for (const segment of group.segments) {
+      if (segment.kind !== 'choice') continue;
+      for (const option of segment.choice.options) {
+        if (!option.trigger) continue;
+        for (const dstScript of model.crossScripts.get(branchKey(group.script, option.trigger)) || []) {
+          const list = reverseCrossScripts.get(dstScript) || [];
+          list.push({ script: group.script, node: group.node, choice: segment.choice, option, group });
+          reverseCrossScripts.set(dstScript, list);
+        }
+      }
+    }
+  }
 
   const hitChoices: Record<string, string> = {};
   const hitAltSelections: Record<string, string> = {};
@@ -231,6 +341,7 @@ export function resolveFullMissionStory(
       }
     }
     const visitedBack = new Set<string>([hitGroup.key]);
+    const visitedCrossScripts = new Set<string>();
     const queue: StoryGroup[] = [hitGroup];
     while (queue.length) {
       const curr = queue.shift()!;
@@ -254,6 +365,27 @@ export function resolveFullMissionStory(
           if (!visitedBack.has(srcGroup.key)) {
             visitedBack.add(srcGroup.key);
             queue.push(srcGroup);
+          }
+        }
+      }
+      if (!visitedCrossScripts.has(curr.script)) {
+        visitedCrossScripts.add(curr.script);
+        for (const origin of reverseCrossScripts.get(curr.script) || []) {
+          if (origin.choice && origin.option && origin.group) {
+            if (!hitChoices[origin.choice.id]) {
+              hitChoices[origin.choice.id] = origin.option.id;
+            }
+            if (!visitedBack.has(origin.group.key)) {
+              visitedBack.add(origin.group.key);
+              queue.push(origin.group);
+            }
+          } else {
+            for (const srcGroup of model.byBranch.get(branchKey(origin.script, origin.node)) || []) {
+              if (!visitedBack.has(srcGroup.key)) {
+                visitedBack.add(srcGroup.key);
+                queue.push(srcGroup);
+              }
+            }
           }
         }
       }
@@ -308,34 +440,144 @@ export function resolveFullMissionStory(
       coverComponent(group);
     }
   }
-  const roots = model.groups.filter(group => rootKeys.has(group.key));
+  const scriptRoots = new Map<string, StoryGroup[]>();
+  for (const group of model.groups) {
+    if (!rootKeys.has(group.key)) continue;
+    const list = scriptRoots.get(group.script) || [];
+    list.push(group);
+    scriptRoots.set(group.script, list);
+  }
+  const roots = model.groups.filter(group => rootKeys.has(group.key) && !model.crossScriptTargets.has(group.script));
 
   const groups: StoryGroup[] = [];
   const visited = new Set<string>();
+  const usedLoopSentences = new Map<string, Set<string>>();
+  const hubVisits = new Map<string, number>();
 
-  function traverseFrom(startKeys: string[]) {
-    const pending = [...startKeys];
+  function optionReturnsToLoop(script: string, option: DialogueLine): boolean {
+    if (!option.trigger) return false;
+    const destGroups = groupsAtDestination(model, script, option.trigger);
+    return destGroups.some(dest => (model.loopReturns.get(branchKey(script, dest.node)) || []).length > 0);
+  }
+
+  function traverseFrom(startItems: { key: string; crossScriptFrom?: string }[]) {
+    const pending = [...startItems];
     while (pending.length) {
-      const key = pending.shift()!;
+      const item = pending.shift()!;
+      const { key, crossScriptFrom } = item;
       const group = model.byKey.get(key);
-      if (!group || visited.has(key)) continue;
-      visited.add(key);
-      groups.push(group);
-
-      const targets: string[] = [];
-      const choices = group.segments.filter(segment => segment.kind === 'choice');
-      for (const segment of choices) {
-        if (segment.kind !== 'choice') continue;
-        const chosen =
-          segment.choice.options.find(opt => opt.id === selections[segment.choice.id]) ||
-          segment.choice.options[0];
-        if (chosen?.trigger) targets.push(chosen.trigger);
+      if (!group) continue;
+      const groupBranchKey = branchKey(group.script, group.node);
+      const isLoopHub = model.loopHubs.has(groupBranchKey);
+      const visitCount = (hubVisits.get(key) || 0) + 1;
+      if (isLoopHub) {
+        if (visitCount > 20) continue;
+        hubVisits.set(key, visitCount);
+      } else {
+        if (visited.has(key)) continue;
+        visited.add(key);
       }
 
-      const sameBranchRuns = model.byBranch.get(branchKey(group.script, group.node)) || [group];
+      const targets: string[] = [];
+      const crossTargets: string[] = [];
+      const loopTargets: string[] = [];
+      const choices = group.segments.filter(segment => segment.kind === 'choice');
+
+      if (isLoopHub && choices.length > 0) {
+        if (!usedLoopSentences.has(group.script)) usedLoopSentences.set(group.script, new Set());
+        const usedSet = usedLoopSentences.get(group.script)!;
+        const hasExhausted = (model.exhausted.get(groupBranchKey) || []).length > 0;
+        let allExhausted = false;
+        const renderedSegments: StorySegment[] = [];
+        const renderedLines: DialogueLine[] = [];
+
+        for (const segment of group.segments) {
+          if (segment.kind !== 'choice') {
+            if (visitCount === 1) {
+              renderedSegments.push(segment);
+              renderedLines.push(...segment.lines);
+            }
+            continue;
+          }
+          const available = segment.choice.options.filter(opt => !usedSet.has(opt.sentence_id));
+          if (!available.length) {
+            allExhausted = true;
+            continue;
+          }
+          const choiceId = visitCount === 1 ? segment.choice.id : `${segment.choice.id}@${visitCount}`;
+          const customId = customSelections[choiceId];
+          let chosen = customId ? available.find(opt => opt.id === customId) : undefined;
+          if (!chosen && visitCount === 1 && hitChoices[segment.choice.id]) {
+            chosen = available.find(opt => opt.id === hitChoices[segment.choice.id]);
+          }
+          if (!chosen && !hasExhausted && (visitCount > 1 || (visitCount === 1 && usedSet.size > 0))) {
+            // Once an optional loop answer has been explored, default to advancing the story while keeping other options clickable.
+            chosen = available.find(opt => !optionReturnsToLoop(group.script, opt)) || available[0];
+          }
+          if (!chosen) chosen = available[0];
+
+          usedSet.add(chosen.sentence_id);
+          selections[choiceId] = chosen.id;
+          if (!(choiceId in initialSelections)) initialSelections[choiceId] = chosen.id;
+          renderedSegments.push({
+            kind: 'choice',
+            choice: {
+              ...segment.choice,
+              id: choiceId,
+              options: available,
+              round: visitCount,
+              ...(hasExhausted ? { exhausted: true } : {}),
+            },
+          });
+          renderedLines.push(...available);
+          if (chosen.trigger) {
+            targets.push(chosen.trigger);
+            for (const dst of model.crossScripts.get(branchKey(group.script, chosen.trigger)) || []) {
+              if (!crossTargets.includes(dst)) crossTargets.push(dst);
+            }
+          }
+        }
+
+        if (allExhausted && renderedSegments.length === 0) {
+          for (const exTarget of model.exhausted.get(groupBranchKey) || []) {
+            if (!targets.includes(exTarget)) targets.push(exTarget);
+          }
+        } else {
+          const instanceKey = visitCount === 1 ? group.key : `${group.key}@${visitCount}`;
+          groups.push({
+            ...group,
+            instanceKey,
+            lines: renderedLines,
+            segments: renderedSegments,
+            ...(crossScriptFrom ? { crossScriptFrom } : {}),
+          });
+        }
+      } else {
+        groups.push(crossScriptFrom ? { ...group, crossScriptFrom } : group);
+        for (const segment of choices) {
+          if (segment.kind !== 'choice') continue;
+          const chosen =
+            segment.choice.options.find(opt => opt.id === selections[segment.choice.id]) ||
+            segment.choice.options[0];
+          if (chosen) {
+            if (optionReturnsToLoop(group.script, chosen)) {
+              if (!usedLoopSentences.has(group.script)) usedLoopSentences.set(group.script, new Set());
+              usedLoopSentences.get(group.script)!.add(chosen.sentence_id);
+            }
+            if (chosen.trigger) {
+              targets.push(chosen.trigger);
+              for (const dst of model.crossScripts.get(branchKey(group.script, chosen.trigger)) || []) {
+                if (!crossTargets.includes(dst)) crossTargets.push(dst);
+              }
+            }
+          }
+        }
+      }
+
+      const sameBranchRuns = model.byBranch.get(groupBranchKey) || [group];
       const runs = sameBranchRuns.filter(item => item.sequence === group.sequence);
       const runIndex = runs.length > 1 ? runs.indexOf(group) : 0;
-      const continuation = model.continuations.get(branchKey(group.script, group.node)) || [];
+      const continuation = model.continuations.get(groupBranchKey) || [];
       const altPrefix = `${group.node}#alt:`;
       let nextRunKey = '';
       if (runs.length > 1 && runIndex >= 0) {
@@ -363,42 +605,71 @@ export function resolveFullMissionStory(
           }
         }
       }
+      if (!choices.length || targets.length === 0) {
+        for (const dst of model.crossScripts.get(groupBranchKey) || []) {
+          if (!crossTargets.includes(dst)) crossTargets.push(dst);
+        }
+      }
+      for (const loopHubNode of model.loopReturns.get(groupBranchKey) || []) {
+        if (!loopTargets.includes(loopHubNode)) loopTargets.push(loopHubNode);
+      }
 
       const altNext: { key: string; pos: number }[] = [];
-      const otherNext: string[] = [];
+      const otherNext: { key: string; crossScriptFrom?: string }[] = [];
       const seenNext = new Set<string>();
       for (const target of targets) {
         const isAltTarget = target.startsWith(altPrefix);
-        for (const item of groupsAtDestination(model, group.script, target)) {
-          if (!visited.has(item.key) && !seenNext.has(item.key) && isAltAllowed(item)) {
-            seenNext.add(item.key);
-            if (isAltTarget && item.sequence === group.sequence) {
-              altNext.push({ key: item.key, pos: item.lines[0]?.position ?? 0 });
+        for (const nextItem of groupsAtDestination(model, group.script, target)) {
+          const nextIsHub = model.loopHubs.has(branchKey(nextItem.script, nextItem.node));
+          if ((nextIsHub || !visited.has(nextItem.key)) && !seenNext.has(nextItem.key) && isAltAllowed(nextItem)) {
+            seenNext.add(nextItem.key);
+            if (isAltTarget && nextItem.sequence === group.sequence) {
+              altNext.push({ key: nextItem.key, pos: nextItem.lines[0]?.position ?? 0 });
             } else {
-              otherNext.push(item.key);
+              otherNext.push({ key: nextItem.key });
             }
           }
         }
       }
-      altNext.sort((a, b) => a.pos - b.pos);
-      const nextKeys = [...altNext.map(item => item.key), ...otherNext];
-      if (nextRunKey && !visited.has(nextRunKey) && !nextKeys.includes(nextRunKey) && !pending.includes(nextRunKey)) {
-        nextKeys.push(nextRunKey);
+      for (const loopHubNode of loopTargets) {
+        for (const nextItem of groupsAtDestination(model, group.script, loopHubNode)) {
+          if (!seenNext.has(nextItem.key) && isAltAllowed(nextItem)) {
+            seenNext.add(nextItem.key);
+            otherNext.push({ key: nextItem.key });
+          }
+        }
       }
-      if (nextKeys.length) {
-        pending.unshift(...nextKeys);
+      for (const dstScript of crossTargets) {
+        for (const rootItem of scriptRoots.get(dstScript) || []) {
+          if (!visited.has(rootItem.key) && !seenNext.has(rootItem.key) && isAltAllowed(rootItem)) {
+            seenNext.add(rootItem.key);
+            otherNext.push({ key: rootItem.key, crossScriptFrom: group.script });
+          }
+        }
+      }
+      altNext.sort((a, b) => a.pos - b.pos);
+      const nextItems: { key: string; crossScriptFrom?: string }[] = [
+        ...altNext.map(a => ({ key: a.key })),
+        ...otherNext,
+      ];
+      if (nextRunKey && !visited.has(nextRunKey) && !nextItems.some(n => n.key === nextRunKey) && !pending.some(n => n.key === nextRunKey)) {
+        nextItems.push({ key: nextRunKey });
+      }
+      if (nextItems.length) {
+        pending.unshift(...nextItems);
       }
     }
   }
 
   for (const root of roots) {
-    if (!visited.has(root.key) && isAltAllowed(root)) {
-      traverseFrom([root.key]);
+    if (!visited.has(root.key) && !hubVisits.has(root.key) && isAltAllowed(root)) {
+      traverseFrom([{ key: root.key }]);
     }
   }
 
-  if (hitGroup && !visited.has(hitGroup.key) && Object.keys(customSelections).length === 0 && Object.keys(customAltSelections).length === 0) {
-    traverseFrom([hitGroup.key]);
+  const hitRendered = Boolean(hitGroup && groups.some(g => g.key === hitGroup.key));
+  if (hitGroup && !hitRendered && Object.keys(customSelections).length === 0 && Object.keys(customAltSelections).length === 0) {
+    traverseFrom([{ key: hitGroup.key }]);
   }
 
   return { groups, selections, initialSelections, altSelections, initialAltSelections };

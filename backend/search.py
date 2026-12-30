@@ -265,7 +265,7 @@ def random_dialogue(path: Path | str, filters: dict, recent_line_ids: list[str])
         l.sentence_id,l.speaker,l.text display_text,l.search_text text,l.kind,
         m.name mission_name,m.chapter,m.world,m.type,m.version,m.version_status
         FROM lines l JOIN missions m ON m.id=l.mission_id
-        WHERE l.kind='dialogue' AND trim(l.speaker, ' ' || char(9, 10, 13, 12288))<>''
+        WHERE l.kind IN ('dialogue', 'message') AND trim(l.speaker, ' ' || char(9, 10, 13, 12288))<>''
         AND length(trim(l.text))>=12{condition}"""
     with open_db(path) as conn:
         conn.create_function("substantive_dialogue", 1, _substantive_dialogue, deterministic=True)

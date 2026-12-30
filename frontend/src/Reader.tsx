@@ -42,11 +42,12 @@ function DialogueOrigins({ origin }: { origin: DialogueOrigin }) {
 function Dialogue({ line, query, hit, anchorLabel, onShare }: { line: DialogueLine; query: string; hit: boolean; anchorLabel: string;
   onShare: (line: DialogueLine) => void }) {
   const isCaption = line.kind === 'caption';
-  const isNarration = !isCaption && !line.speaker && !line.kind.includes('option');
+  const isMessage = line.kind === 'message';
+  const isNarration = !isCaption && !isMessage && !line.speaker && !line.kind.includes('option');
   const name = isCaption ? '动画字幕' : isNarration ? '旁白' : speakerName(line.speaker);
   const isPlayer = !isNarration && name === '开拓者';
-  return <article id={`line-${line.id}`} className={`dialogue-line ${hit ? 'line-hit' : ''} ${isPlayer ? 'is-player' : ''} ${isNarration ? 'is-narration' : ''}`}>
-    <div className="speaker"><span className="speaker-name">{name}</span></div>
+  return <article id={`line-${line.id}`} className={`dialogue-line ${hit ? 'line-hit' : ''} ${isPlayer ? 'is-player' : ''} ${isNarration ? 'is-narration' : ''} ${isMessage ? 'is-message' : ''}`}>
+    <div className="speaker">{isMessage && <span className="message-tag">短信</span>}<span className="speaker-name">{name}</span></div>
     <div className="dialogue-body">
       <p><Highlight text={line.text} query={query} /></p>
       <div className="dialogue-meta">
@@ -64,12 +65,24 @@ function ChoiceCard({ choice, selectedId, hitId, query, anchorLabel, onChoose, o
   const current = choice.options.find(option => option.id === selectedId) || choice.options[0];
   const anyHit = choice.options.some(option => option.id === hitId);
   const hasDistinctBranches = new Set(choice.options.map(option => option.trigger)).size > 1;
-  return <section className={`choice-card ${anyHit ? 'choice-hit' : ''}`} aria-label="玩家回答">
+  const labelText = choice.isMessage
+    ? '短信回复选项'
+    : choice.round && choice.round > 1
+      ? '继续提问'
+      : choice.exhausted
+        ? '轮流提问'
+        : '玩家对话选项';
+  const hintText = choice.exhausted
+    ? `剩余 ${choice.options.length} 项 · 问完后继续后续剧情`
+    : choice.round && choice.round > 1
+      ? `剩余 ${choice.options.length} 项${hasDistinctBranches ? ' · 可继续追问或推进剧情' : ''}`
+      : `共 ${choice.options.length} 项${hasDistinctBranches ? ' · 点击切换下方分支回应' : ''}`;
+  return <section className={`choice-card ${anyHit ? 'choice-hit' : ''} ${choice.isMessage ? 'is-message-choice' : ''}`} aria-label={choice.isMessage ? '短信回复' : '玩家回答'}>
     <div className="choice-card-header">
       <div className="choice-card-label">
-        <span className="choice-icon" aria-hidden="true">❖</span>
-        <span>玩家对话选项</span>
-        <small>共 {choice.options.length} 项{hasDistinctBranches && ' · 点击切换下方分支回应'}</small>
+        <span className="choice-icon" aria-hidden="true">{choice.isMessage ? '✉' : '❖'}</span>
+        <span>{labelText}</span>
+        <small>{hintText}</small>
       </div>
       {current && <button className="text-button choice-share" onClick={() => onShare(current)}>复制选项位置 #</button>}
     </div>
@@ -78,9 +91,9 @@ function ChoiceCard({ choice, selectedId, hitId, query, anchorLabel, onChoose, o
         const isSelected = option.id === current?.id;
         const isHit = option.id === hitId;
         return <button
-          id={`line-${option.id}`}
+          id={choice.round && choice.round > 1 ? undefined : `line-${option.id}`}
           className={`choice-option ${isSelected ? 'is-selected' : ''} ${isHit ? 'is-hit' : ''}`}
-          key={option.id}
+          key={`${choice.id}:${option.id}`}
           type="button"
           aria-pressed={isSelected}
           onClick={() => onChoose(option)}
@@ -123,7 +136,7 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
   const orderedScripts = useMemo(() => new Set(detail?.ordered_scripts || []), [detail?.ordered_scripts]);
   const optionalScripts = useMemo(() => new Set(detail?.optional_scripts || []), [detail?.optional_scripts]);
   const hitGroup = model.byLine.get(hitId);
-  const hitVisible = Boolean(hitGroup && resolved.groups.includes(hitGroup));
+  const hitVisible = Boolean(hitGroup && resolved.groups.some(group => group.key === hitGroup.key));
   const visibleLines = useMemo(
     () => {
       const selectedAnswers = new Set(Object.values(resolved.selections));
@@ -296,7 +309,8 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
         {hasEarlier && <button className="secondary load-context" onClick={onEarlier} disabled={busy}>加载更早上下文</button>}
         <div className="story-flow">
           {groups.map((group, groupIndex) => {
-            const isBranchFollowup = Boolean(group.branch && selectedTriggers.has(JSON.stringify([group.script, group.branch])));
+            const groupKey = group.instanceKey || group.key;
+            const isBranchFollowup = Boolean(group.crossScriptFrom || (group.branch && selectedTriggers.has(JSON.stringify([group.script, group.branch]))));
             const altSiblings = group.altSlot ? model.altGroups.get(group.altSlot) : undefined;
             const showAltBar = Boolean(altSiblings && group.altSlot && groups.findIndex(item => item.altSlot === group.altSlot) === groupIndex);
             const startsScene = groups[groupIndex - 1]?.script !== group.script;
@@ -305,7 +319,7 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
             const sceneOrigin = startsScene && (!origin || originScript !== group.script)
               ? group.lines.find(line => line.dialogue_origin)?.dialogue_origin
               : undefined;
-            return <div className={`story-segment ${isBranchFollowup ? 'branch-followup' : ''} ${altSiblings ? 'alt-branch-segment' : ''}`} key={group.key}>
+            return <div className={`story-segment ${isBranchFollowup ? 'branch-followup' : ''} ${altSiblings ? 'alt-branch-segment' : ''}`} key={groupKey}>
               {showExtraDivider && (
                 <div className="scene-end-divider" role="separator" aria-label="任务内补充对白">
                   <span className="scene-end-line" aria-hidden="true" />
@@ -315,7 +329,7 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
               )}
               {startsScene && sceneLabel && <div className="branch-followup-header"><span>{sceneLabel}</span></div>}
               {sceneOrigin && <DialogueOrigins origin={sceneOrigin} />}
-              {isBranchFollowup && <div className="branch-followup-header"><span>↳ 当前所选回答的后续分支对白</span></div>}
+              {isBranchFollowup && <div className="branch-followup-header"><span>{group.crossScriptFrom ? '↳ 当前所选路线的后续剧情' : '↳ 当前所选回答的后续分支对白'}</span></div>}
               {showAltBar && altSiblings && group.altSlot && <div className="alt-branch-bar" role="group" aria-label={group.altKind === 'rand' ? '随机对白变体' : '条件分支'}>
                 <span className="alt-branch-title">
                   {group.altKind === 'rand' ? `随机对白（共 ${altSiblings.length} 种变体）` : `条件分支（互斥，共 ${altSiblings.length} 种情况）`}
@@ -339,7 +353,7 @@ export default function Reader({ selected, detail, busy, query, isAdmin, bookmar
               </div>}
               {group.blocks.map((segment, index) => {
                 const lines = segment.kind === 'dialogue' ? segment.lines : segment.choice.options;
-                const key = `${identity}:${lines[0].id}`;
+                const key = `${identity}:${groupKey}:${index}:${lines[0].id}`;
                 return <StoryBlock key={key} scrollRef={scrollRef} estimatedHeight={segment.kind === 'dialogue' ? lines.length * 100 : 110 + lines.length * 70} containsHit={lines.some(line => line.id === hitId)} initiallyVisible={groupIndex === 0 && index < 2} renderAll={showFullText}>
                   {() => segment.kind === 'dialogue' ? <div className="dialogue-group">
                     {segment.lines.map(line => <Dialogue key={line.id} line={line} query={query} hit={line.id === hitId} anchorLabel={anchorLabel} onShare={onShare} />)}

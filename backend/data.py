@@ -45,14 +45,96 @@ VERIFIED_SCENES = (
         201110508, 201110510, 201110511, 201110512, 201110513, 201110514, 201110515,
         201110601, 201110602, 201110603, 201110604, 201110605,
     )),
+    # 4.8 活动《「嗯呢」乐园交响》：GroupGraph 内 PlayMissionTalk 对白（G109 电视广告 / G143 回旋开场）。
+    ("8048117", "Verified/Mission/8048117/8411710.json", (841171000, 841171001, 841171002)),
+    ("8048118", "Verified/Mission/8048118/8411735.json", (841173500,)),
 )
 VERIFIED_SCRIPT_OWNERS = {
     # The game packages these performances under the preceding mission's asset directory.
     "Story/Discussion/Mission/1032801/DS103280108.json": "1032802",
     "Story/Mission/1032801/Story103280110.json": "1032802",
+    # 4.8: optional Express dialogues before departure live under 1054804/Act.
+    "Config/Level/Mission/1054804/Act/Act105480416.json": "1054800",
+    "Config/Level/Mission/1054804/Act/Act105480417.json": "1054800",
+    # 4.8 活动《「嗯呢」乐园交响》五章（8048117 序奏 -> 8048120 变奏 -> 8048121 协奏 -> 8048118 回旋 -> 8048119 尾声）。
+    "Config/Level/Mission/5014801/Act/Act501480100.json": "8048117",
+    "Story/Discussion/Mission/8048117/DS804811724.json": "8048120",
+    "Story/Discussion/Mission/8048117/DS804811725.json": "8048120",
+    "Story/Discussion/Mission/8048117/DS804811726.json": "8048120",
+    "Story/Discussion/Mission/8048117/DS804811743.json": "8048120",
+    "Config/Level/Mission/8048117/Act/Act804811761.json": "8048120",
+    "Story/Discussion/Mission/8048117/DS804811727.json": "8048121",
+    "Story/Discussion/Mission/8048117/DS804811728.json": "8048121",
+    "Story/Discussion/Mission/8048117/DS804811729.json": "8048121",
+    "Story/Discussion/Mission/8048117/DS804811730.json": "8048121",
+    "Story/Discussion/Mission/8048117/DS804811731.json": "8048121",
+    "Story/Mission/8048117/Story804811732.json": "8048121",
+    "Config/Level/Mission/8048117/Act/Act804811733.json": "8048121",
+    "Story/Discussion/Mission/8048117/DS804811734.json": "8048121",
+    "Config/Level/Mission/8048117/Act/Act804811756.json": "8048121",
+    "Config/Level/Mission/8048117/Act/Act804811762.json": "8048121",
+    "Config/Level/Mission/8048117/Act/Act804811763.json": "8048121",
+    "Config/Level/Mission/8048117/Act/Act804811764.json": "8048121",
+    "Story/Discussion/Mission/8048117/DS804811736.json": "8048118",
+    "Story/Discussion/Mission/8048117/DS804811737.json": "8048118",
+    "Story/Discussion/Mission/8048117/DS804811738.json": "8048118",
+    "Config/Level/Mission/8048117/Act/Act804811740.json": "8048118",
+    "Config/Level/Mission/8048117/Act/Act804811765.json": "8048118",
+    "Config/Level/Mission/8048117/Act/Act804811766.json": "8048118",
+    "Story/Discussion/Mission/8048117/DS804811744.json": "8048119",
+    "Story/Discussion/Mission/8048117/DS804811745.json": "8048119",
+    "Story/Discussion/Mission/8048117/DS804811746.json": "8048119",
+    "Story/Discussion/Mission/8048117/DS804811747.json": "8048119",
+    "Config/Level/Mission/8048117/Act/Act804811750.json": "8048119",
+    "Config/Level/Mission/8048117/Act/Act804811753.json": "8048119",
 }
 VERIFIED_TIMELINES = {
     "1380110": ("1033801", "Story/Discussion/Mission/1033801/DS103380110.json"),
+    # 4.8 《「祂」的盲点》：返回收容间途中及同义配音变体（前缀 15804xx）。
+    "1580414": ("1054802", ""),
+    "1580415": ("1054802", ""),
+    # 4.8 活动《「嗯呢」乐园交响》全部 41 段 DS/Story timeline 归属（8048117-8048121）。
+    "8411701": ("8048117", "Story/Discussion/Mission/8048117/DS804811701.json"),
+    "8411703": ("8048117", "Story/Discussion/Mission/8048117/DS804811703.json"),
+    "8411704": ("8048117", "Story/Mission/8048117/Story804811704.json"),
+    "8411705": ("8048117", "Story/Discussion/Mission/8048117/DS804811705.json"),
+    "8411706": ("8048117", "Story/Discussion/Mission/8048117/DS804811706.json"),
+    "8411707": ("8048117", "Story/Discussion/Mission/8048117/DS804811707.json"),
+    "8411708": ("8048117", "Story/Discussion/Mission/8048117/DS804811708.json"),
+    "8411711": ("8048117", "Story/Discussion/Mission/8048117/DS804811711.json"),
+    "8411712": ("8048117", "Story/Discussion/Mission/8048117/DS804811712.json"),
+    "8411713": ("8048117", "Story/Discussion/Mission/8048117/DS804811713.json"),
+    "8411714": ("8048117", "Story/Discussion/Mission/8048117/DS804811714.json"),
+    "8411716": ("8048117", "Story/Discussion/Mission/8048117/DS804811716.json"),
+    "8411717": ("8048117", "Story/Discussion/Mission/8048117/DS804811717.json"),
+    "8411718": ("8048117", "Story/Discussion/Mission/8048117/DS804811718.json"),
+    "8411719": ("8048117", "Story/Discussion/Mission/8048117/DS804811719.json"),
+    "8411720": ("8048117", "Story/Mission/8048117/Story804811720.json"),
+    "8411721": ("8048117", "Story/Discussion/Mission/8048117/DS804811721.json"),
+    "8411722": ("8048117", "Story/Discussion/Mission/8048117/DS804811722.json"),
+    "8411723": ("8048117", "Story/Discussion/Mission/8048117/DS804811723.json"),
+    "8411740": ("8048117", "Story/Discussion/Mission/8048117/DS804811740.json"),
+    "8411741": ("8048117", "Story/Discussion/Mission/8048117/DS804811741.json"),
+    "8411742": ("8048117", "Story/Discussion/Mission/8048117/DS804811742.json"),
+    "8411754": ("8048117", "Story/Discussion/Mission/8048117/DS804811754.json"),
+    "8411724": ("8048120", "Story/Discussion/Mission/8048117/DS804811724.json"),
+    "8411725": ("8048120", "Story/Discussion/Mission/8048117/DS804811725.json"),
+    "8411726": ("8048120", "Story/Discussion/Mission/8048117/DS804811726.json"),
+    "8411743": ("8048120", "Story/Discussion/Mission/8048117/DS804811743.json"),
+    "8411727": ("8048121", "Story/Discussion/Mission/8048117/DS804811727.json"),
+    "8411728": ("8048121", "Story/Discussion/Mission/8048117/DS804811728.json"),
+    "8411729": ("8048121", "Story/Discussion/Mission/8048117/DS804811729.json"),
+    "8411730": ("8048121", "Story/Discussion/Mission/8048117/DS804811730.json"),
+    "8411731": ("8048121", "Story/Discussion/Mission/8048117/DS804811731.json"),
+    "8411732": ("8048121", "Story/Mission/8048117/Story804811732.json"),
+    "8411734": ("8048121", "Story/Discussion/Mission/8048117/DS804811734.json"),
+    "8411736": ("8048118", "Story/Discussion/Mission/8048117/DS804811736.json"),
+    "8411737": ("8048118", "Story/Discussion/Mission/8048117/DS804811737.json"),
+    "8411738": ("8048118", "Story/Discussion/Mission/8048117/DS804811738.json"),
+    "8411744": ("8048119", "Story/Discussion/Mission/8048117/DS804811744.json"),
+    "8411745": ("8048119", "Story/Discussion/Mission/8048117/DS804811745.json"),
+    "8411746": ("8048119", "Story/Discussion/Mission/8048117/DS804811746.json"),
+    "8411747": ("8048119", "Story/Discussion/Mission/8048117/DS804811747.json"),
     # 《火车大劫案》共有三段过场。源脚本存在，台词见任务实录。
     "1032302": ("1032301", "Story/Mission/1032301/Story103230102.json"),
     "1032303": ("1032301", "Story/Mission/1032301/Story103230103.json"),
@@ -98,11 +180,126 @@ REVIEWED_CLIPS = {
 VERIFIED_TIMELINE_INSERTS = {
     # 《异乡异客》：黄泉在谈及「似曾相识」之后的共用收尾。
     "Story/Mission/1034109/Story10341091602.playable": range(103424001, 103424008),
+    # 4.8 《无有一事来自空无》：联络真珠前姬子的三句开场白（避免被冗余 Act105480021 抢占）。
+    "Story/Discussion/Mission/1054800/DS10548001701.playable": range(158001700, 158001703),
+    # 4.8 《「祂」的盲点》：传送落单前后（中间插入丹恒短信 1509601）及 G78/G79 拆分版补全。
+    "Story/Discussion/Mission/1054802/DS10548021401.playable": range(158021400, 158021404),
+    "Story/Discussion/Mission/1054802/DS10548021402.playable": range(158021404, 158021407),
+    "Story/Discussion/Mission/1054802/DS10548026001.playable": range(158024500, 158024502),
+    "Story/Discussion/Mission/1054802/DS10548026002.playable": range(158024503, 158024505),
+    "Story/Discussion/Mission/1054802/DS10548026003.playable": range(158024506, 158024508),
+    "Story/Discussion/Mission/1054802/DS10548026004.playable": range(158024509, 158024511),
+    "Story/Discussion/Mission/1054802/DS10548026101.playable": (158024511,),
+    "Story/Discussion/Mission/1054802/DS10548026102.playable": range(158024514, 158024526),
+    # 4.8 《24帧的生命》：电影院下半部续映（G91 + 配音连续性 chapter6_4_watchmaker）。
+    "Story/Discussion/Mission/1054803/DS10548031801.playable": (
+        *range(158031459, 158031500),
+        *range(600000107, 600000111),
+    ),
+    # 4.8 活动《「嗯呢」乐园交响》：跨段通用台词 600000116–121 及 *99 尾段旁白精确落位。
+    "Story/Discussion/Mission/8048117/DS80481171734.playable": (600000116, 600000117),
+    "Story/Discussion/Mission/8048117/DS80481171735.playable": (600000120, 600000121),
+    "Story/Discussion/Mission/8048117/DS80481173010.playable": (*range(841173058, 841173067), 841173099),
+    "Story/Mission/8048117/Story80481170408.playable": (*range(841170430, 841170433), 841170499),
+}
+# WaitCustomString terminal labels whose TalkSentenceID belongs to a subsequent split scene.
+VERIFIED_SKIP_WAIT_SENTENCES = {
+    ("Story/Discussion/Mission/1054802/DS105480260.json", "TalkSentence_158024511"),
+}
+# Reviewed in-mission SMS sections: timeline-inserted or Act-triggered MessageSectionIDs.
+VERIFIED_TIMELINE_MESSAGES = {
+    # Inserted right after DS10548021401.playable and before DS10548021402.playable.
+    "Story/Discussion/Mission/1054802/DS10548021401.playable": ("1509601", "post_msg:1509601"),
+}
+VERIFIED_ACT_MESSAGES = {
+    "Config/Level/Mission/8048117/Act/Act804811740.json": "1510201",
+}
+# Reviewed standalone mission-level SMS sections: (mission_id, synthetic_script, section_id).
+VERIFIED_MISSION_MESSAGES = (
+    ("8048117", "Message/Mission/8048117/Message1510001.json", "1510001"),
+    ("8048118", "Message/Mission/8048118/Message1510101.json", "1510101"),
+)
+# Cross-script conditional edges: (src_script, src_node, dst_script).
+VERIFIED_CROSS_SCRIPT_EDGES = (
+    # 《24帧的生命》：选择「入座观看」进入电影院（DS105480314 -> DS105480318），选择解说则跳过。
+    (
+        "Story/Discussion/Mission/1054803/DS105480315.json",
+        "TalkSentence_ToFullCG",
+        "Story/Discussion/Mission/1054803/DS105480314.json",
+    ),
+    (
+        "Story/Discussion/Mission/1054803/DS105480314.json",
+        "ALL_TALK_END",
+        "Story/Discussion/Mission/1054803/DS105480318.json",
+    ),
+    # 《仿佛昔日又重来》：选择「前往无名域」进 405，选择「再犹豫片刻」进 406，随后汇合至 407。
+    (
+        "Story/Discussion/Mission/1054804/DS105480404.json",
+        "TalkSentence_158040403",
+        "Story/Mission/1054804/Story105480405.json::timeline-1580405",
+    ),
+    (
+        "Story/Discussion/Mission/1054804/DS105480404.json",
+        "TalkSentence_158040409",
+        "Story/Mission/1054804/Story105480406.json::timeline-1580406",
+    ),
+)
+# Option hubs that unlock a target node once all distinct options have been asked.
+VERIFIED_EXHAUSTED_EDGES = (
+    ("Story/Discussion/Mission/1054803/DS105480310.json", "Option_338", "SelectedAll"),
+)
+# Option follow-ups that return to the option hub so the player can keep asking or advance.
+VERIFIED_LOOP_RETURN_EDGES = (
+    ("Story/Discussion/Mission/1054802/DS105480216.json", "TalkSentence_158021631", "Option_268"),
+    ("Story/Discussion/Mission/1054802/DS105480235.json", "TalkSentence_158023515", "Option_39_1"),
+    ("Story/Discussion/Mission/1054802/DS105480235.json", "TalkSentence_158023519", "Option_39_1"),
+    ("Story/Discussion/Mission/1054802/DS105480235.json", "TalkSentence_158023523", "Option_39_1"),
+    ("Story/Discussion/Mission/1054803/DS105480310.json", "TalkSentence_158031015", "Option_338"),
+    ("Story/Discussion/Mission/1054803/DS105480310.json", "TalkSentence_158031017", "Option_338"),
+    ("Story/Discussion/Mission/1054803/DS105480310.json", "TalkSentence_158031019", "Option_338"),
+    ("Story/Discussion/Mission/1054803/DS105480318.json", "TalkSentence_600000112", "Option_542"),
+)
+# Legacy or alternate scripts superseded by active level-group performances in reader view.
+VERIFIED_SUPERSEDED_SCRIPTS = {
+    "Config/Level/Mission/1054800/Act/Act105480021.json": ("Story/Discussion/Mission/1054800/DS105480017.json",),
+    "Story/Discussion/Mission/1054802/DS105480245.json": (
+        "Story/Discussion/Mission/1054802/DS105480260.json",
+        "Story/Discussion/Mission/1054802/DS105480261.json",
+    ),
+    "Story/Mission/1054803/Story105480321.json": ("Story/Mission/1054803/Story105480320.json",),
+    "Story/Mission/1054803/Story105480322.json": ("Story/Mission/1054803/Story105480320.json",),
 }
 VERIFIED_SCENE_LABELS = {
     "Story/Discussion/Mission/2022005/DS202200503.json::timeline-2220503": "比试结果 · 彦卿获胜",
     "Story/Discussion/Mission/2022005/DS202200504.json::timeline-2220504": "比试结果 · 云璃获胜",
     "Config/Level/Mission/2022005/Act/Act202200506.json::timeline-2220506": "比试中的战斗对白",
+    # 4.8 《无有一事来自空无》 / 《二重身》
+    "Config/Level/Mission/1054800/Act/Act105480099.json": "前情回顾",
+    "Config/Level/Mission/1054804/Act/Act105480417.json": "可选对话 · 丹恒与三月七",
+    "Config/Level/Mission/1054804/Act/Act105480416.json": "可选对话 · 姬子",
+    "Story/Discussion/Mission/1054800/DS105480006.json::timeline-1580006": "二重身 · 梦境",
+    "Config/Level/Mission/1054800/Act/Act105480007.json": "可选调查 · 广播新闻",
+    "Story/Discussion/Mission/1054800/DS105480015.json": "返回列车",
+    "Config/Level/Mission/1054800/Act/Act105480016.json": "可选 · 调查桌上的咖啡",
+    "Config/Level/Mission/1054800/Act/Act105480020.json": "可选 · 听听姬子的想法",
+    # 4.8 《「祂」的盲点》
+    "Recovered/Mission/1054802/1580225.json": "可选 · 管道外的三月七",
+    "Recovered/Mission/1054802/1580243.json": "战斗对白 · 记忆空间",
+    "Recovered/Mission/1054802/1580414.json": "同义配音变体",
+    # 4.8 《24帧的生命》
+    "Recovered/Mission/1054803/1580306.json": "战斗对白 · 击败「沉眠」",
+    "Story/Discussion/Mission/1054803/DS105480314.json": "观影路线 · 《米哈伊尔的半生》",
+    "Story/Discussion/Mission/1054803/DS105480318.json": "观影续映 · 第三幕《篝火》",
+    # 4.8 《仿佛昔日又重来》
+    "Story/Discussion/Mission/1054804/DS105480403.json::timeline-1580403": "可选 · 听听卡芙卡的想法",
+    "Config/Level/Mission/1054804/Act/Act105480419.json": "可选 · 再次与卡芙卡交谈",
+    "Story/Mission/1054804/Story105480405.json::timeline-1580405": "路线分歧 · 前往无名域",
+    "Story/Mission/1054804/Story105480406.json::timeline-1580406": "路线分歧 · 再犹豫片刻",
+    # 4.8 活动《「嗯呢」乐园交响》
+    "Message/Mission/8048117/Message1510001.json": "短信 · 三月七（序奏开场）",
+    "Config/Level/Mission/5014801/Act/Act501480100.json": "可选 · 鲨牙布「危局强袭战」",
+    "Message/Mission/8048118/Message1510101.json": "短信 · 艾莲",
+    "Config/Level/Mission/8048117/Act/Act804811740.json": "短信 · 三月七（回旋尾声）",
 }
 VERIFIED_SCENE_ORDER = {
     "Config/Level/Mission/2022005/Act/Act202200506.json::timeline-2220506": 202200502.5,
@@ -309,6 +506,9 @@ class DatasetBuilder:
         self.perf_plane_ids: dict[str, set[str]] = defaultdict(set)
         self.perf_actor_hashes: dict[str, set[str]] = {}
         self.video_captions: dict[str, str] = {}
+        self.message_items: dict[str, dict[int, dict]] = defaultdict(dict)
+        self.message_starts: dict[str, list[int]] = {}
+        self.message_contacts: dict[str, str] = {}
         self.caption_fallbacks = json.loads(VIDEO_CAPTIONS.read_text(encoding="utf-8"))
         self.verified_missions: dict[str, dict] = {}
         self.unresolved_sentences = 0
@@ -402,6 +602,20 @@ class DatasetBuilder:
             cap = str(row.get("CaptionPath") or "").strip().replace("\\", "/")
             if vid is not None and cap:
                 self.video_captions[str(vid)] = cap
+        for row in read_records(self.root / "ExcelOutput/MessageContactsConfig.json"):
+            cid = _extract_int(row.get("ID"))
+            if cid is not None:
+                self.message_contacts[str(cid)] = normalize_text(self._resolve_text_joins(self.resolve(row.get("Name"))))
+        for row in read_records(self.root / "ExcelOutput/MessageSectionConfig.json"):
+            sid = _extract_int(row.get("ID"))
+            starts = [x for x in (_extract_int(v) for v in (row.get("StartMessageItemIDList") or ())) if x is not None]
+            if sid is not None and starts:
+                self.message_starts[str(sid)] = starts
+        for row in read_records(self.root / "ExcelOutput/MessageItemConfig.json"):
+            sec = _extract_int(row.get("SectionID"))
+            mid_item = _extract_int(row.get("ID"))
+            if sec is not None and mid_item is not None:
+                self.message_items[str(sec)][mid_item] = row
         for flag_name in ("PerformanceSkipFlagC.json", "PerformanceSkipFlagD.json", "PerformanceSkipFlagE.json"):
             for row in read_records(self.root / "ExcelOutput" / flag_name):
                 pid = str(row.get("PerformanceID", ""))
@@ -686,6 +900,96 @@ class DatasetBuilder:
             "branch": branch, "trigger": "",
         }
 
+    def make_message_line(self, text: str, speaker: str, mission_id: str, script: str, sequence: int,
+                          position: int | float, branch: str, *, sentence_id: str, kind: str,
+                          trigger: str = "") -> dict | None:
+        clean_raw = self._resolve_text_joins(text)
+        search = normalize_text(clean_raw)
+        if not search:
+            return None
+        if isinstance(position, float) and position.is_integer():
+            position = int(position)
+        stable_source = f"{script}:{sequence}:{position}:{sentence_id}:{kind}"
+        return {
+            "id": hashlib.sha256(stable_source.encode()).hexdigest()[:32],
+            "mission_id": mission_id, "script": script, "sequence": sequence,
+            "position": position, "sentence_id": sentence_id,
+            "speaker": speaker, "text": clean_raw,
+            "search_text": search, "kind": kind,
+            "branch": branch, "trigger": trigger,
+        }
+
+    def emit_message_section(self, section_id: str, mission_id: str, script: str, *,
+                             base_sequence: int, entry_source: str | None = None,
+                             exit_target: str | None = None) -> int:
+        items = self.message_items.get(str(section_id))
+        if not items:
+            return 0
+        starts = [item_id for item_id in self.message_starts.get(str(section_id), []) if item_id in items]
+        if not starts:
+            starts = [min(items)]
+        # Walk BFS from starts so message branches are emitted in conversational order.
+        ordered: list[int] = []
+        seen: set[int] = set()
+        queue = list(starts)
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen or cur not in items:
+                continue
+            seen.add(cur)
+            ordered.append(cur)
+            for nxt in items[cur].get("NextItemIDList") or ():
+                if isinstance(nxt, int) and nxt in items and nxt not in seen:
+                    queue.append(nxt)
+        for item_id in sorted(items):
+            if item_id not in seen:
+                ordered.append(item_id)
+        if not ordered:
+            return 0
+        if entry_source:
+            self.conn.execute("INSERT INTO edges VALUES(?,?,?,?)", (script, entry_source, f"msg:{ordered[0]}", "continuation"))
+        emitted = 0
+        for offset, item_id in enumerate(ordered):
+            row = items[item_id]
+            branch = f"msg:{item_id}"
+            seq = base_sequence + offset
+            sender = str(row.get("Sender") or "")
+            if sender == "Player":
+                speaker = "开拓者"
+            else:
+                cid = _extract_int(row.get("ContactsID"))
+                speaker = self.message_contacts.get(str(cid), "") if cid is not None else ""
+                if not speaker:
+                    speaker = "联系人"
+            raw_text = self.resolve(row.get("MainText"))
+            if not raw_text and str(row.get("ItemType") or "") == "Image":
+                raw_text = "〔图片消息〕"
+            msg_lines: list[dict] = []
+            if line := self.make_message_line(
+                raw_text, speaker, mission_id, script, seq, 0, branch,
+                sentence_id=f"msg:{item_id}", kind="message",
+            ):
+                msg_lines.append(line)
+                emitted += 1
+            targets = [nxt for nxt in (row.get("NextItemIDList") or ()) if isinstance(nxt, int) and nxt in items]
+            if len(targets) == 1:
+                self.conn.execute("INSERT INTO edges VALUES(?,?,?,?)", (script, branch, f"msg:{targets[0]}", "continuation"))
+            elif len(targets) > 1:
+                for opt_idx, target_id in enumerate(targets):
+                    target_row = items[target_id]
+                    opt_text = self.resolve(target_row.get("OptionText")) or self.resolve(target_row.get("MainText"))
+                    if opt_line := self.make_message_line(
+                        opt_text, "开拓者", mission_id, script, seq, 100 + opt_idx, branch,
+                        sentence_id=f"msg_opt:{target_id}", kind="message_option", trigger=f"msg:{target_id}",
+                    ):
+                        msg_lines.append(opt_line)
+                        self.conn.execute("INSERT INTO edges VALUES(?,?,?,?)", (script, branch, f"msg:{target_id}", "option"))
+                        emitted += 1
+            elif exit_target:
+                self.conn.execute("INSERT INTO edges VALUES(?,?,?,?)", (script, branch, exit_target, "continuation"))
+            self.save_lines(msg_lines)
+        return emitted
+
     def make_line(self, sentence_id: object, mission_id: str, script: str, sequence: int,
                   position: int | float, branch: str, kind: str, trigger: str = "") -> dict | None:
         sentence_id = str(sentence_id)
@@ -837,7 +1141,7 @@ class DatasetBuilder:
                 self.save_chunk(buffer)
                 buffer, size = [], 0
             # Alternatives are indexed independently, never concatenated as a conversation.
-            if line["kind"] == "option":
+            if "option" in line["kind"]:
                 self.save_chunk(buffer)
                 buffer, size = [], 0
                 self.save_chunk([line])
@@ -1318,10 +1622,13 @@ class DatasetBuilder:
             and resolved_script_sids.issubset(self.mission_perf_sentences[mission_id])
         )
         references: set[str] = set()
+        pending_timeline_messages: list[tuple[str, str, str]] = []
         for sequence_index, waits in enumerate(sequence_waits):
             branch = next((value for value in waits if value), "")
             node = sequence_nodes[sequence_index]
             lines: list[dict] = []
+            active_post_msg_branch = ""
+            post_msg_lines: list[dict] = []
 
             emitted_alt_set: set[str] = set()
             emitted_alt_order: list[str] = []
@@ -1334,7 +1641,10 @@ class DatasetBuilder:
                     return False
                 if not is_mission_script:
                     self.mission_perf_sentences[mission_id].add(sid)
-                lines.append(line)
+                if active_post_msg_branch and not alt_branch:
+                    post_msg_lines.append(line)
+                else:
+                    lines.append(line)
                 if alt_branch and alt_branch not in emitted_alt_set:
                     emitted_alt_set.add(alt_branch)
                     emitted_alt_order.append(alt_branch)
@@ -1349,10 +1659,12 @@ class DatasetBuilder:
                     alt_label = line_branch
                     edge_source = line_branch
                 else:
-                    line_branch = branch
+                    line_branch = active_post_msg_branch or branch
                     alt_label = ""
-                    edge_source = node
-                if orig_task_index >= 0 and task_type.endswith("WaitCustomString") and branch.startswith("TalkSentence_"):
+                    edge_source = active_post_msg_branch or node
+                if (orig_task_index >= 0 and task_type.endswith("WaitCustomString")
+                        and branch.startswith("TalkSentence_")
+                        and (script, branch) not in VERIFIED_SKIP_WAIT_SENTENCES):
                     sentence_id = branch.removeprefix("TalkSentence_")
                     if sentence_id not in regular_ids:
                         append_line(self.make_line(sentence_id, mission_id, script, sequence_index, source_position, line_branch, "dialogue"), alt_label)
@@ -1365,16 +1677,21 @@ class DatasetBuilder:
                 if orig_task_index >= 0 and (inlined_sid := inline_transitions.get((sequence_index, orig_task_index))):
                     append_line(self.make_line(inlined_sid, mission_id, script, sequence_index, source_position, line_branch, "dialogue"), alt_label)
                 if task_type.endswith("PlayTimeline"):
+                    timeline_name = str(task.get("TimelineName") or "")
                     self.play_timeline_scripts[script] = mission_id
                     if (script in REVIEWED_CLIPS and path_owner == mission_id == path.parent.name
-                            and task.get("TimelineName") == script.removesuffix(".json") + "01.playable"):
+                            and timeline_name == script.removesuffix(".json") + "01.playable"):
                         self.reviewed_clips.add(script)
                     self.timeline_scripts[script] = mission_id
-                    for index, sentence_id in enumerate(VERIFIED_TIMELINE_INSERTS.get(task.get("TimelineName"), ())):
+                    for index, sentence_id in enumerate(VERIFIED_TIMELINE_INSERTS.get(timeline_name, ())):
                         if str(sentence_id) in regular_ids:
                             continue
                         append_line(self.make_line(sentence_id, mission_id, script, sequence_index,
                                                    source_position + index, line_branch, "dialogue"), alt_label)
+                    if msg_spec := VERIFIED_TIMELINE_MESSAGES.get(timeline_name):
+                        sec_id, post_branch = msg_spec
+                        pending_timeline_messages.append((sec_id, edge_source, post_branch))
+                        active_post_msg_branch = post_branch
                 if task_type.endswith(("PlayVideo", "PlayTimeline")) and (vid_str := self._caption_id(task)):
                     # The standalone ending replay repeats the complete ending of Act104367701.
                     if (script == "Config/Level/Mission/1043677/Act/Act104367702.json" and vid_str == "4680"
@@ -1417,7 +1734,20 @@ class DatasetBuilder:
                         append_line(self.make_line(match[1], mission_id, script, sequence_index, trig_task_index * 10000, bat_branch, "dialogue"))
             references.update(waits)
             self.save_lines(lines)
+            if post_msg_lines:
+                self.save_lines(post_msg_lines)
+        msg_base_seq = len(sequences) + 100
+        for sec_id, entry_source, post_branch in pending_timeline_messages:
+            self.emit_message_section(
+                sec_id, mission_id, script, base_sequence=msg_base_seq,
+                entry_source=entry_source, exit_target=post_branch,
+            )
+            msg_base_seq += 100
+        if act_sec := VERIFIED_ACT_MESSAGES.get(script):
+            self.emit_message_section(act_sec, mission_id, script, base_sequence=0)
         for index, reference in enumerate(sorted(references)):
+            if (script, reference) in VERIFIED_SKIP_WAIT_SENTENCES:
+                continue
             match = re.fullmatch(r"TalkSentence_(\d+)", reference)
             if match and match[1] not in regular_ids:
                 if skip_duplicates and match[1] in self.mission_perf_sentences[mission_id]:
@@ -1448,7 +1778,7 @@ class DatasetBuilder:
             m = self.missions.get(mid)
             if not m:
                 return False
-            if re.fullmatch(r"\d0\d4\d{3}", mid):
+            if re.fullmatch(r"\d0\d4\d{3}", mid) or mid in {"8048117", "8048118", "8048119", "8048120", "8048121"}:
                 return True
             return mid.startswith(("103", "104", "105", "202", "203", "204", "205")) and m.get("type") in NARRATIVE_TYPES
 
@@ -2075,6 +2405,44 @@ class DatasetBuilder:
             ]
             self.save_lines(lines)
 
+    def import_verified_messages(self) -> None:
+        for mission_id, script, section_id in VERIFIED_MISSION_MESSAGES:
+            if mission_id not in self.missions or section_id not in self.message_items:
+                continue
+            if self.conn.execute("SELECT 1 FROM lines WHERE script=? LIMIT 1", (script,)).fetchone():
+                continue
+            self.emit_message_section(section_id, mission_id, script, base_sequence=0)
+
+    def apply_verified_edges(self) -> None:
+        """Persist reviewed cross-script, exhausted, and loop-return edges when their endpoints exist."""
+        scripts = {row[0] for row in self.conn.execute("SELECT DISTINCT script FROM lines")}
+        script_nodes: dict[str, set[str]] = defaultdict(set)
+        for sc, br, seq in self.conn.execute("SELECT DISTINCT script, branch, sequence FROM lines"):
+            script_nodes[sc].add(br or f"sequence:{seq}")
+        for sc, src, tgt in self.conn.execute("SELECT DISTINCT script, source, target FROM edges"):
+            script_nodes[sc].add(src)
+            script_nodes[sc].add(tgt)
+        for src_script, src_node, dst_script in VERIFIED_CROSS_SCRIPT_EDGES:
+            if src_script in scripts and dst_script in scripts and src_node in script_nodes.get(src_script, ()):
+                self.conn.execute(
+                    "INSERT INTO edges VALUES(?,?,?,?)",
+                    (src_script, src_node, dst_script, "cross_script"),
+                )
+        for script, src_node, dst_node in VERIFIED_EXHAUSTED_EDGES:
+            nodes = script_nodes.get(script, set())
+            if script in scripts and src_node in nodes and dst_node in nodes:
+                self.conn.execute(
+                    "INSERT INTO edges VALUES(?,?,?,?)",
+                    (script, src_node, dst_node, "exhausted"),
+                )
+        for script, src_node, dst_node in VERIFIED_LOOP_RETURN_EDGES:
+            nodes = script_nodes.get(script, set())
+            if script in scripts and src_node in nodes and dst_node in nodes:
+                self.conn.execute(
+                    "INSERT INTO edges VALUES(?,?,?,?)",
+                    (script, src_node, dst_node, "loop_return"),
+                )
+
     def save_recalls(self) -> None:
         for row in read_records(self.root / "ExcelOutput/PerformanceRecallData.json"):
             performance_id = str(row.get("PerformanceID", ""))
@@ -2145,9 +2513,11 @@ def import_data(source: Path, output: Path, progress: Callable[[dict], None] | N
                 report("scripts", index, len(files), f"已解析 {index} / {len(files)} 个剧情脚本")
         direct_lines = builder.line_count
         builder.import_verified_scenes()
+        builder.import_verified_messages()
         verified_scene_lines = builder.line_count - direct_lines
         builder.import_timeline_sentences()
         builder.import_reviewed_clips()
+        builder.apply_verified_edges()
         timeline_recovered_lines = builder.line_count - direct_lines - verified_scene_lines
         if builder.line_count == 0:
             raise ValueError("没有解析出任何剧情台词，请检查文字映射、任务表和脚本格式")
@@ -2375,6 +2745,21 @@ def _collapse_mirrored_scripts(lines: list[dict], ordered_scripts: set[str] | No
     surviving = [line for line in lines if line["id"] not in aliases]
     if ordered_scripts:
         by_script: dict[str, list[dict]] = {}
+        for line in surviving:
+            by_script.setdefault(line["script"], []).append(line)
+        for legacy_script, replacements in VERIFIED_SUPERSEDED_SCRIPTS.items():
+            legacy_lines = by_script.get(legacy_script)
+            if not legacy_lines or not all(rep in by_script for rep in replacements):
+                continue
+            replacement_by_sid: dict[str, dict] = {}
+            for rep in replacements:
+                for rep_line in by_script[rep]:
+                    replacement_by_sid.setdefault(rep_line["sentence_id"], rep_line)
+            if all(line["sentence_id"] in replacement_by_sid for line in legacy_lines):
+                for line in legacy_lines:
+                    aliases[line["id"]] = replacement_by_sid[line["sentence_id"]]["id"]
+        surviving = [line for line in surviving if line["id"] not in aliases]
+        by_script = {}
         for line in surviving:
             by_script.setdefault(line["script"], []).append(line)
         ordered_by_sig: dict[tuple[tuple, ...], list[dict]] = {}
